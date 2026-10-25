@@ -105,15 +105,35 @@ async function detailPost(db, id) {
 async function setHidden(db, adminDb, type, id, hidden, nowMs, actorId) {
   // Table identifiers come solely from this fixed allowlist, never request data.
   const table = type === 'post' ? 'posts' : 'post_comments';
+  const textColumn = type === 'post' ? 'item' : 'content';
+  const row = await db.prepare(`SELECT id, hidden, hidden_at, ${textColumn} AS target_text
+    FROM ${table} WHERE id = ? LIMIT ?`).bind(id, 1).first();
+  if (!row) throw missing(type);
+  const action = hidden ? 'hide' : 'unhide';
+  // Record intent before changing content; the final immutable event follows completion.
+  const auditId = await recordAdminAction(adminDb, action, type, id, 'pending', actorId, action, row.target_text);
   const timestamp = new Date(nowMs).toISOString();
   const statement = hidden
     ? db.prepare(`UPDATE ${table} SET hidden = ?, hidden_at =
-        CASE WHEN hidden = ? THEN COALESCE(hidden_at, ?) ELSE ? END WHERE id = ?`)
-      .bind(1, 1, timestamp, timestamp, id)
-    : db.prepare(`UPDATE ${table} SET hidden = ?, hidden_at = ? WHERE id = ?`).bind(0, null, id);
-  const result = await statement.run();
-  if (Number(result.meta?.changes) !== 1) throw missing(type);
-  try { await recordAdminAction(adminDb, hidden ? 'hide' : 'unhide', type, id, 'ok', actorId); }
+        CASE WHEN hidden = ? THEN COALESCE(hidden_at, ?) ELSE ? END
+        WHERE id = ? AND hidden = ? AND hidden_at IS ? AND ${textColumn} IS ?`)
+      .bind(1, 1, timestamp, timestamp, id, row.hidden, row.hidden_at, row.target_text)
+    : db.prepare(`UPDATE ${table} SET hidden = ?, hidden_at = ?
+        WHERE id = ? AND hidden = ? AND hidden_at IS ? AND ${textColumn} IS ?`)
+      .bind(0, null, id, row.hidden, row.hidden_at, row.target_text);
+  try {
+    const result = await statement.run();
+    if (Number(result.meta?.changes) !== 1) {
+      const current = await db.prepare(`SELECT id FROM ${table} WHERE id = ? LIMIT ?`).bind(id, 1).first();
+      if (!current) throw missing(type);
+      throw new AdminError(409, '항목이 변경되었어요. 다시 시도해 주세요.');
+    }
+  } catch (error) {
+    try { await updateAdminActionStatus(adminDb, auditId, 'failed'); }
+    catch { console.error(new Error('Administrator visibility failure status could not be saved.')); }
+    throw error;
+  }
+  try { await updateAdminActionStatus(adminDb, auditId, 'ok'); }
   catch {
     const error = new Error('Administrator visibility audit failed after content update.');
     console.error(error);
@@ -123,21 +143,23 @@ async function setHidden(db, adminDb, type, id, hidden, nowMs, actorId) {
 
 async function deleteItem(db, adminDb, images, type, id, force, nowMs, actorId) {
   const table = type === 'post' ? 'posts' : 'post_comments';
-  const selection = type === 'post' ? 'id, photo, hidden, hidden_at' : 'id, hidden, hidden_at';
+  const textColumn = type === 'post' ? 'item' : 'content';
+  const selection = `id, hidden, hidden_at, ${textColumn} AS target_text${type === 'post' ? ', photo' : ''}`;
   const row = await db.prepare(`SELECT ${selection} FROM ${table} WHERE id = ? LIMIT ?`).bind(id, 1).first();
   if (!row) throw missing(type);
   const eligibleAt = deletionTime(row);
   if (!force && (!eligibleAt || Date.parse(eligibleAt) > nowMs)) throw new AdminError(409, WAIT_MESSAGE);
   // Match the snapshot so an intervening restore/re-hide/photo edit cannot bypass
   // the grace period or delete a different image. Recheck time inside the DELETE.
-  const conditions = ['id = ?', 'hidden = ?', 'hidden_at IS ?'];
-  const values = [id, row.hidden, row.hidden_at];
+  const conditions = ['id = ?', 'hidden = ?', 'hidden_at IS ?', `${textColumn} IS ?`];
+  const values = [id, row.hidden, row.hidden_at, row.target_text];
   if (type === 'post') { conditions.push('photo = ?'); values.push(row.photo); }
   if (!force) { conditions.push('hidden = ? AND julianday(hidden_at) <= julianday(?)'); values.push(1, new Date(nowMs - WEEK_MS).toISOString()); }
   const statement = db.prepare(`DELETE FROM ${table} WHERE ${conditions.join(' AND ')}`).bind(...values);
   // ADMIN_DB commits the intent before any destructive write to DB.
   // If this insert fails, execution never reaches DELETE or R2.
-  const auditId = await recordAdminAction(adminDb, force ? 'force_delete' : 'delete', type, id, 'pending', actorId);
+  const action = force ? 'force_delete' : 'delete';
+  const auditId = await recordAdminAction(adminDb, action, type, id, 'pending', actorId, action, row.target_text);
   try {
     const result = await statement.run();
     if (Number(result.meta?.changes) !== 1) {

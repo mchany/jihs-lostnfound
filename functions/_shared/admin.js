@@ -177,7 +177,7 @@ export async function verifyAdminSession(request, config, nowMs = Date.now()) {
     || typeof payload.sub !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.sub)
     || !Number.isSafeInteger(payload.ver) || payload.ver < 1))
     || (!hasIdentity && Object.keys(payload).length !== 2)) throw new AdminError(401, AUTH_ERROR);
-  return { expiresAt: new Date(payload.exp * 1000).toISOString(),
+  return { expiresAt: new Date(payload.exp * 1000).toISOString(), sessionId: payload.jti,
     ...(hasIdentity ? { accountId: payload.sub, authVersion: payload.ver } : {}) };
 }
 
@@ -289,12 +289,13 @@ function actionValues(action, targetType, targetId, nowMs) {
   return [crypto.randomUUID(), action, targetType, targetId, new Date(nowMs).toISOString()];
 }
 
-export async function recordAdminAction(adminDb, action, targetType, targetId, status = 'ok', actorId = 'admin', eventType = action) {
+export async function recordAdminAction(adminDb, action, targetType, targetId, status = 'ok', actorId = 'admin', eventType = action, targetText = null) {
   if (!['pending', 'ok', 'failed'].includes(status)) throw new Error('Invalid admin audit status');
   if (!/^[a-z][a-z0-9]{2,31}$/.test(actorId) || !/^[a-z_]{1,40}$/.test(eventType)) throw new Error('Invalid admin audit identity');
+  if (targetText !== null && (typeof targetText !== 'string' || targetText.length > 4096)) throw new Error('Invalid admin audit text');
   const values = actionValues(action, targetType, targetId, Date.now());
-  await adminDb.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at, status, actor_id, event_type)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(...values, status, actorId, eventType).run();
+  await adminDb.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at, status, actor_id, event_type, target_text)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(...values, status, actorId, eventType, targetText).run();
   return values[0];
 }
 
@@ -351,6 +352,8 @@ async function prepareAdminRequest(request, env, nowMs) {
   // Authentication and request limits never access the content database.
   const adminDb = typeof env.ADMIN_DB.withSession === 'function'
     ? env.ADMIN_DB.withSession('first-primary') : env.ADMIN_DB;
+  const { ensureAuditSchema } = await import('./admin-audit.js');
+  await ensureAuditSchema(adminDb);
   const ipHash = await hashIp(request, env);
   await checkAdminRateLimit(adminDb, ipHash, nowMs);
   await verifyAccessJwt(request, config, nowMs);
@@ -363,6 +366,8 @@ export async function requireAdmin(request, env, nowMs = Date.now()) {
   const session = await verifyAdminSession(request, context.config, nowMs);
   const { resolveAccountIdentity } = await import('./admin-accounts.js');
   const identity = await resolveAccountIdentity(context.adminDb, session, env, context.config);
+  const { checkSessionRevocation } = await import('./admin-audit.js');
+  await checkSessionRevocation(context.adminDb, session.sessionId, nowMs);
   return { ...context, ...session, ...identity };
 }
 
@@ -394,6 +399,14 @@ export async function handleAdminRequest(request, env) {
       throw new AdminError(401, AUTH_ERROR);
     }
     const session = await requireAdmin(request, env, nowMs);
+    if (path === '/api/admin/logs') {
+      const { listAdminLogs } = await import('./admin-audit.js');
+      return await listAdminLogs(request, session);
+    }
+    if (path === '/api/admin/logout') {
+      const { logoutAdmin } = await import('./admin-audit.js');
+      return await logoutAdmin(request, session, nowMs);
+    }
     if (path === '/api/admin/session' && request.method === 'GET') {
       return adminJson({ ok: true, expiresAt: session.expiresAt, adminId: session.actorId });
     }

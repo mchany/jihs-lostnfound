@@ -82,3 +82,32 @@ test('registration keeps its temporary grant in memory, clears both factors and 
   assert.equal(f.stored.get('jihs-admin-session'), 'ui-test-session-placeholder');
   assert.ok(['newAdminId', 'newAdminPassword', 'newAdminPasswordConfirm'].every(id => f.$(id).value === ''));
 });
+
+test('logout waits for the server request and then clears the local session', async () => {
+  const f = fixture();
+  f.stored.set('jihs-admin-session', 'ui-test-session-placeholder');
+  let finish;
+  f.context.apiJson = (path, options) => {
+    f.requests.push({ path, method: options.method });
+    return new Promise(resolve => { finish = resolve; });
+  };
+  f.context.sessionEnded = message => { f.stored.clear(); f.context.state.ended = message; };
+  runInNewContext(js.slice(js.indexOf("$('logoutButton').addEventListener"), js.indexOf("$('searchForm').addEventListener")), f.context);
+  const pending = f.$('logoutButton').listeners.click();
+  assert.equal(f.$('logoutButton').disabled, true);
+  assert.equal(f.requests[0].path, '/api/admin/logout');
+  assert.equal(f.requests[0].method, 'POST');
+  finish({ ok: true }); await pending;
+  assert.equal(f.stored.size, 0); assert.equal(f.context.state.ended, '로그아웃했어요.');
+});
+
+test('a network failure during logout still clears local credentials and explains the missing server confirmation', async () => {
+  const f = fixture();
+  f.stored.set('jihs-admin-session', 'ui-test-session-placeholder');
+  f.context.apiJson = async () => { throw new Error('UI test network failure'); };
+  f.context.sessionEnded = message => { f.stored.clear(); f.context.state.ended = message; };
+  runInNewContext(js.slice(js.indexOf("$('logoutButton').addEventListener"), js.indexOf("$('searchForm').addEventListener")), f.context);
+  await f.$('logoutButton').listeners.click();
+  assert.equal(f.stored.size, 0);
+  assert.ok(f.context.state.ended.includes('서버의 로그아웃 기록을 확인하지 못했어요.'));
+});

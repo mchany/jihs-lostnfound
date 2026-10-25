@@ -1,7 +1,10 @@
+import { formatAdminLog } from './admin-log-format.js';
+
 const SESSION_KEY = 'jihs-admin-session';
 const $ = id => document.getElementById(id);
 const state = { expiresAt: 0, epoch: 0, revision: 0, cursor: null, status: 'all', query: '', loading: false, mutation: false, detailId: null, forceTarget: null, adminId: '', authView: 'login' };
-let listController, detailController, authController;
+let listController, detailController, authController, logsController;
+Object.assign(state, { view: 'posts', logCursor: null, logCategory: 'all', logRevision: 0, logsLoading: false, loggingOut: false });
 // A registration grant lives only in this page's memory, never in storage/DOM.
 let registrationToken = '', registrationExpiresAt = 0;
 const listUrls = new Set(), detailUrls = new Set(), deletionControls = new Set();
@@ -42,7 +45,7 @@ function switchAuth(view) {
   registrationToken = ''; registrationExpiresAt = 0;
   clearAuthInputs(); authBusy(false); renderAuth(view); notice('loginNotice');
 }
-function sessionEnded(message = '세션이 만료됐어요. 다시 로그인해 주세요.') {
+function sessionEnded(message = '세션이 만료됐어요. 다시 로그인해 주세요.', kind = 'error') {
   try { sessionStorage.removeItem(SESSION_KEY); } catch { /* Stay signed out. */ }
   state.epoch++;
   state.revision++;
@@ -50,8 +53,10 @@ function sessionEnded(message = '세션이 만료됐어요. 다시 로그인해 
   state.detailId = null;
   state.forceTarget = null;
   state.cursor = null;
+  state.logCursor = null; state.logRevision++; state.logsLoading = false;
   listController?.abort();
   detailController?.abort();
+  logsController?.abort(); $('activityLog').replaceChildren(); notice('logNotice'); $('logStatus').textContent = '';
   revoke(listUrls); revoke(detailUrls); deletionControls.clear();
   $('postList').replaceChildren(); $('detailContent').replaceChildren();
   authController?.abort(); registrationToken = ''; registrationExpiresAt = 0;
@@ -59,7 +64,8 @@ function sessionEnded(message = '세션이 만료됐어요. 다시 로그인해 
   for (const id of ['detailDialog', 'forceDialog']) if ($(id).open) $(id).close();
   $('workspace').hidden = true; $('loginPanel').hidden = false;
   authBusy(false); renderAuth('login');
-  notice('actionNotice'); notice('loginNotice', message, message ? 'error' : '');
+  renderAdminView('posts');
+  notice('actionNotice'); notice('loginNotice', message, message ? kind : '');
 }
 function endedError() { return Object.assign(new Error('Session ended'), { name: 'SessionEnded' }); }
 function failureMessage(status) {
@@ -156,6 +162,7 @@ function operationButton(label, className, handler) {
 }
 function mutationBusy(busy) {
   state.mutation = busy;
+  $('logoutButton').disabled = busy || state.loggingOut;
   document.querySelectorAll('button[data-operation]').forEach(button => { button.disabled = busy; });
   for (const control of deletionControls) if (control.button.isConnected) updateDeletion(control);
 }
@@ -237,6 +244,44 @@ async function loadList(append = false) {
     if (revision === state.revision) { state.loading = false; $('loadMore').disabled = false; $('postList').setAttribute('aria-busy', 'false'); }
   }
 }
+function renderAdminView(view) {
+  state.view = view;
+  $('postsPanel').hidden = view !== 'posts'; $('logsPanel').hidden = view !== 'logs';
+  for (const button of document.querySelectorAll('[data-admin-view]')) {
+    button.setAttribute('aria-selected', String(button.dataset.adminView === view));
+  }
+}
+async function loadLogs(append = false) {
+  if (!storedSession() || (append && (state.logsLoading || !state.logCursor))) return;
+  if (!append) {
+    logsController?.abort(); logsController = new AbortController();
+    $('activityLog').replaceChildren(); state.logCursor = null;
+  }
+  const revision = append ? state.logRevision : ++state.logRevision;
+  state.logsLoading = true; $('loadMoreLogs').disabled = true; $('activityLog').setAttribute('aria-busy', 'true');
+  $('logStatus').textContent = '로그를 불러오고 있어요.';
+  notice('logNotice');
+  const query = new URLSearchParams({ category: state.logCategory, limit: '20' });
+  if (append) query.set('cursor', state.logCursor);
+  try {
+    const result = await apiJson(`/api/admin/logs?${query}`, { signal: logsController.signal });
+    if (revision !== state.logRevision) return;
+    if (!Array.isArray(result.logs)) throw new Error('로그 응답을 확인할 수 없어요.');
+    for (const log of result.logs) $('activityLog').append(element('li', '', formatAdminLog(log)));
+    state.logCursor = result.nextCursor || null; $('loadMoreLogs').hidden = !state.logCursor;
+    const count = $('activityLog').children.length;
+    $('logStatus').textContent = count ? `${count}개 표시 중` : '아직 기록된 활동이 없어요.';
+    if (result.unconfirmedCount > 0) notice('logNotice', `완료 여부를 확인해야 하는 작업이 ${Number(result.unconfirmedCount)}건 있어요. 운영자에게 확인해 주세요.`, 'error');
+  } catch (error) {
+    if (revision === state.logRevision && !['SessionEnded', 'AbortError'].includes(error.name)) {
+      notice('logNotice', error.message, 'error'); $('logStatus').textContent = '로그를 불러오지 못했어요.';
+    }
+  } finally {
+    if (revision === state.logRevision) {
+      state.logsLoading = false; $('loadMoreLogs').disabled = false; $('activityLog').setAttribute('aria-busy', 'false');
+    }
+  }
+}
 async function openDetail(id) {
   detailController?.abort(); detailController = new AbortController();
   state.detailId = id; revoke(detailUrls); $('detailContent').replaceChildren(element('p', 'hint', '불러오는 중이에요'));
@@ -280,6 +325,7 @@ async function perform(target, action) {
     await apiJson(action === 'delete' ? path : action === 'force' ? `${path}?force=1` : `${path}/${action}`, { method: ['delete', 'force'].includes(action) ? 'DELETE' : 'POST' });
     if (target.type === 'post' && ['delete', 'force'].includes(action) && detailId === target.id) $('detailDialog').close();
     await loadList();
+    if (storedSession() && state.view === 'logs') await loadLogs();
     if (storedSession() && $('detailDialog').open && detailId) await openDetail(detailId);
     if (storedSession()) notice('actionNotice', ['delete', 'force'].includes(action) ? '삭제했어요.' : action === 'hide' ? '숨겼어요.' : '복구했어요.', 'success');
   } catch (error) { showError(error); }
@@ -357,7 +403,26 @@ $('registrationAccountForm').addEventListener('submit', async event => {
 document.querySelectorAll('[data-auth-view]').forEach(button => button.addEventListener('click', () => {
   if (['login', 'register'].includes(button.dataset.authView)) switchAuth(button.dataset.authView);
 }));
-$('logoutButton').addEventListener('click', () => sessionEnded('로그아웃했어요.'));
+$('logoutButton').addEventListener('click', async () => {
+  if (state.loggingOut || state.mutation) return;
+  state.loggingOut = true; $('logoutButton').disabled = true;
+  try {
+    await apiJson('/api/admin/logout', { method: 'POST' });
+    sessionEnded('로그아웃했어요.', 'success');
+  } catch (error) {
+    if (error.name !== 'SessionEnded') sessionEnded('이 브라우저에서는 로그아웃했어요. 서버의 로그아웃 기록을 확인하지 못했어요.');
+  } finally { state.loggingOut = false; $('logoutButton').disabled = false; }
+});
+document.querySelectorAll('[data-admin-view]').forEach(button => button.addEventListener('click', () => {
+  if (state.loggingOut) return;
+  const view = button.dataset.adminView;
+  renderAdminView(view);
+  if ($('detailDialog').open) $('detailDialog').close();
+  if (view === 'logs') void loadLogs(); else void loadList();
+}));
+$('refreshLogs').addEventListener('click', () => { void loadLogs(); });
+$('loadMoreLogs').addEventListener('click', () => { void loadLogs(true); });
+$('logCategory').addEventListener('change', () => { state.logCategory = $('logCategory').value; void loadLogs(); });
 $('searchForm').addEventListener('submit', event => { event.preventDefault(); state.query = $('searchQuery').value.trim(); void loadList(); });
 document.querySelectorAll('[data-status]').forEach(button => button.addEventListener('click', () => {
   state.status = button.dataset.status;

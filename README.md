@@ -62,6 +62,7 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 - `functions/_shared/admin.js`: TOTP·세션·Access·제한·감사 헬퍼
 - `functions/_shared/admin-accounts.js`, `functions/_shared/admin-password.js`: 토큰 등록·관리자별 ID 로그인·비밀번호 검증
 - `functions/_shared/admin-moderation.js`, `functions/api/admin/`: 관리자 API와 사진 조회
+- `functions/_shared/admin-audit.js`, `public/js/admin-log-format.js`: 활동 로그 조회·로그아웃 세션 차단·초 단위 표시
 - `functions/admin.js`, `functions/admin.html.js`, `functions/admin/`, `functions/_shared/retired-admin.js`: 이전 관리자 페이지의 캐시 없는 404 응답
 - `functions/_shared/photos.js`: 사진 삭제 공용 헬퍼
 - `scripts/admin-totp-setup.mjs`: 사용자가 직접 실행하는 TOTP 설정 도구
@@ -75,6 +76,7 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 - `docs/admin-path-cron.md`: 관리자 주소 변경과 숨김 게시물의 Cron 보호·배포 절차
 - `docs/admin-credential-preparation.md`: 추가 관리자 자격 증명 준비와 기존 관리자 보존
 - `docs/admin-accounts.md`: 관리자 등록·ID 로그인·감사 식별과 마이그레이션 절차
+- `docs/admin-activity-logs.md`: 수정·삭제 불가 활동 로그, 제목/내용 보관과 적용 절차
 - `public/`: 공개 HTML·CSS·이미지·폰트와 브라우저 JS (기존 공개 URL 유지)
 - `public/js/`: 브라우저 UI와 API 호출 모듈
 - `server/`: 로컬 Node 서버의 저장, 입력 검증, 비밀번호 모듈
@@ -220,7 +222,7 @@ Pages 환경별 설정은 [공식 문서](https://developers.cloudflare.com/page
 
 ### 5. 로그인과 API
 
-UI는 등록 시 토큰+OTP 확인 → 메모리에만 두는 5분 등록 권한 → ID·비밀번호 설정 순서예요. 이후 /api/admin/login에는 JSON의 id·password와 X-Admin-OTP를 보내요. 원본 입력은 제출 즉시 지우고, 최종 15분 세션 토큰만 sessionStorage에 저장해요. 나머지 관리자 API는 이 세션 토큰만 받아요. 새로고침 시 /api/admin/session으로 계정 상태·만료를 확인하며, 401·429·만료 시 저장된 세션을 지우고 로그인 화면으로 돌아가요. 로그아웃은 현재 탭의 세션 저장만 지워요.
+UI는 등록 시 토큰+OTP 확인 → 메모리에만 두는 5분 등록 권한 → ID·비밀번호 설정 순서예요. 이후 /api/admin/login에는 JSON의 id·password와 X-Admin-OTP를 보내요. 원본 입력은 제출 즉시 지우고, 최종 15분 세션 토큰만 sessionStorage에 저장해요. 나머지 관리자 API는 이 세션 토큰만 받아요. 새로고침 시 /api/admin/session으로 계정 상태·만료를 확인하며, 401·429·만료 시 저장된 세션을 지우고 로그인 화면으로 돌아가요. 로그아웃 버튼은 서버에 기록과 해당 세션 차단을 요청한 뒤 현재 탭의 세션을 지워요. 네트워크 오류 때도 로컬 세션은 지우고 서버 처리 여부를 확인하지 못했다는 안내를 보여줘요.
 
 다음 curl 예시는 등록 전 기존 관리자 호환 API의 자리표시자예요. 계정 등록 후에는 기본 UI에서 ID·비밀번호·OTP로 로그인해요. 실제 값을 명령 기록·스크린샷·로그에 남기지 말고 세션 토큰도 공개하지 마세요. 같은 TOTP step은 성공 후 재사용할 수 없어요.
 
@@ -242,6 +244,8 @@ curl 'https://<서비스주소>/api/admin/posts?status=all&limit=20' \
 | POST | /api/admin/register/complete | 등록 권한 + 직접 정한 id·password로 계정 생성·세션 발급 |
 | POST | /api/admin/login | JSON id·password + 6자리 OTP 로그인. 등록 전 기존 관리자만 토큰 방식 호환 |
 | GET | /api/admin/session | 세션 및 만료 시각 확인 |
+| POST | /api/admin/logout | 로그아웃 기록과 현재 세션 차단 |
+| GET | /api/admin/logs | 수정·삭제 불가 활동 로그, category·limit·cursor 조회 |
 | GET | /api/admin/posts | status, q, limit, cursor 목록 |
 | GET | /api/admin/posts/:id | 숨김 포함 상세·댓글 |
 | POST | /api/admin/posts/:id/hide, /unhide | 게시물 숨김·복구 |
@@ -254,7 +258,13 @@ curl 'https://<서비스주소>/api/admin/posts?status=all&limit=20' \
 
 보안 모델은 최초 토큰+TOTP 등록, 이후 비밀번호+TOTP 로그인, D1의 관리자별 원자적 TOTP 재사용 방지, HMAC 서명 15분 세션, 숨김 후 7일 보호, ID가 붙는 감사 로그와 출처 검사로 구성돼요. 감사에는 토큰·OTP·원문 IP·비밀번호 파생값을 남기지 않아요. 요청 실패 잠금과 일반 요청 제한도 적용돼요. 등록된 계정은 요청마다 활성 상태와 인증 버전을 확인하므로 계정 단위 세션 차단이 가능해요.
 
-인증·TOTP step·감사·관리자 제한은 `ADMIN_DB`에, 게시물·댓글·숨김 상태는 `DB`에 저장해요. 두 DB를 묶는 트랜잭션은 없어요. 숨김·복구는 게시물 변경 후 감사를 기록하며 감사 실패만으로 성공한 변경을 되돌리지 않아요. 영구 삭제는 먼저 `pending` 감사를 기록하고, 그 기록이 실패하면 삭제하지 않아요. 게시물 DB 삭제 성공 시 `ok`, 실패 시 `failed`로 갱신해요. 마지막 상태 갱신이 실패하면 이미 완료된 삭제는 성공 응답을 유지하고 `pending`이 남으므로 운영자가 두 DB를 확인해야 해요. R2 삭제 실패도 기존처럼 성공 응답과 안전한 오류 로그를 남겨요.
+인증·TOTP step·감사·관리자 제한은 `ADMIN_DB`에, 게시물·댓글·숨김 상태는 `DB`에 저장해요. 두 DB를 묶는 트랜잭션은 없어요. 숨김·복구·삭제는 제목/댓글 내용이 담긴 `pending` 감사를 먼저 기록하고, 이 기록이 실패하면 변경하지 않아요. 콘텐츠 DB 변경 후 `ok` 또는 `failed`로 한 번 완료하며, 성공 시 별도 활동 로그가 같은 ADMIN_DB 트랜잭션에서 추가돼요. 마지막 기록이 실패하면 이미 완료된 변경은 유지되고 `pending`이 남으며, 활동 로그 화면에 완료 확인이 필요한 작업 수를 표시해요. R2 삭제 실패도 기존처럼 성공 응답과 안전한 오류 로그를 남겨요.
+
+### 활동 로그
+
+관리자 화면의 **활동 로그** 탭에서 숨김·복구·삭제와 성공한 로그인·로그아웃을 확인해요. 한국 시간으로 초까지 표시하며 관리자 ID·게시물 제목 또는 댓글 내용·UUID를 함께 보여줘요. 삭제 전 텍스트를 보관하므로 삭제 후에도 조회할 수 있어요. 과거 기록에 텍스트가 없으면 기록 없음으로 표시해요. 필터·새로고침·더 보기를 제공하고 수정·삭제 버튼과 API는 없어요. DB 트리거도 활동 로그와 원본 감사의 수정·삭제·덮어쓰기를 차단하며, 원본 감사의 pending 상태만 서버가 ok/failed로 한 번 완료할 수 있어요.
+
+**코드 배포 전에 ADMIN_DB에 `cloudflare/admin/migrations/0003_admin_activity_logs.sql`을 승인 후 한 번 적용해야 해요.** 이 프로젝트의 운영 ADMIN_DB에는 2026-10-25 사용자 승인 후 적용했으므로 **0003·기존 0001·0002를 다시 실행하지 않아요.** 새 시크릿·바인딩은 필요 없고 기존 관리자 설정을 유지해요. SQL 전문·롤백·검증·보안 경계는 `docs/admin-activity-logs.md`를 확인해 주세요.
 
 ### 로컬 서버 지원 범위
 
@@ -264,7 +274,7 @@ D1의 원자적 TOTP step 소비, IP/전역 잠금, 감사 저장을 JSON 저장
 
 ## 보안 운영
 
-- 서버에 세션을 저장하지 않아 특정 세션 하나만 폐기할 수 없어요. 등록 계정의 enabled·auth_version으로 계정 전체를 차단할 수 있지만 관리 UI는 아직 없으므로 원격 변경에는 별도 절차·승인이 필요해요. 전체 세션 유출이 의심되면 ADMIN_SESSION_SECRET과 ADMIN_TOKEN을 사용자가 각각 교체하고 재배포해 주세요. 이전 세션은 새 서명 키로 검증되지 않아요. 같은 키로 만든 기존 IP 제한 버킷도 새 키와 연결되지 않아요. ADMIN_PASSWORD_PEPPER는 이 절차에서 함께 교체하지 않아요.
+- 로그아웃하면 서명 토큰 원문 대신 무작위 세션 식별자와 만료 시각을 서버에 기록해 그 세션을 차단해요. 다른 세션을 관리하는 UI는 없어요. 등록 계정의 enabled·auth_version으로 계정 전체를 차단할 수 있지만 원격 변경에는 별도 절차·승인이 필요해요. 전체 세션 유출이 의심되면 ADMIN_SESSION_SECRET과 ADMIN_TOKEN을 사용자가 각각 교체하고 재배포해 주세요. 이전 세션은 새 서명 키로 검증되지 않아요. 같은 키로 만든 기존 IP 제한 버킷도 새 키와 연결되지 않아요. ADMIN_PASSWORD_PEPPER는 이 절차에서 함께 교체하지 않아요.
 - **TOTP 복구:** 인증 앱 기기를 잃었고 백업도 없으면 Cloudflare 계정에 접근 가능한 운영자가 설정 스크립트를 직접 실행해 새 키를 만든 뒤 해당 관리자의 TOTP Secret을 교체하고 재배포해요. 기존 관리자는 ADMIN_TOTP_SECRET, 추가 관리자는 발급 ID에 해당하는 접미사 이름을 사용해요. 기존 OTP 상태는 초기화하지 않아요. 직전에 미래 step의 코드를 사용했다면 다음 step까지 잠시 기다려야 할 수 있어요. 비밀번호 분실·pepper 교체에는 별도 비밀번호 복구 절차가 필요하며 자동 재설정 UI는 없어요.
 - 휴대폰 시간은 자동 설정으로 두고 인증 코드는 누구에게도 공유하지 마세요. 로그인이 실패하면 **다음 코드가 나올 때까지 기다렸다가** 입력해 주세요.
 - 학교 공용 IP에서는 다른 사람의 실패 때문에 최대 10분 동안 로그인 잠금이 걸릴 수 있어요. 이때 모바일 데이터로 접속할 수 있어요. 전역 실패 잠금(시간당 30회 초과 시 15분)이나 일반 요청 제한은 IP 변경만으로 해결되지 않을 수 있으니 안내에 따라 기다려 주세요.
