@@ -64,6 +64,7 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 - `functions/admin.js`, `functions/admin.html.js`, `functions/admin/`, `functions/_shared/retired-admin.js`: 이전 관리자 페이지의 캐시 없는 404 응답
 - `functions/_shared/photos.js`: 사진 삭제 공용 헬퍼
 - `scripts/admin-totp-setup.mjs`: 사용자가 직접 실행하는 TOTP 설정 도구
+- `scripts/admin-credentials-setup.mjs`, `scripts/lib/admin-credential-policy.mjs`: 기존 관리자를 유지하며 추가 관리자별 토큰·TOTP를 로컬에서 준비하는 도구
 - `cloudflare/migrations/`, `cloudflare/rollbacks/`: 승인 후 적용할 마이그레이션·롤백
 - `cloudflare/admin/schema.sql`, `cloudflare/admin/migrations/`, `cloudflare/admin/rollbacks/`: 별도 관리자 DB의 스키마·마이그레이션·롤백
 - `tests/`: 로컬 SQLite API 회귀·보안 검증
@@ -71,6 +72,7 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 - `docs/admin-stage4.md`: 관리자 저장소 분리, 원격 적용 결과와 남은 검증
 - `docs/admin-stage5.md`: 로컬 검증 예외, Preview 읽기 전용 검증과 수정된 릴리스 게이트
 - `docs/admin-path-cron.md`: 관리자 주소 변경과 숨김 게시물의 Cron 보호·배포 절차
+- `docs/admin-credential-preparation.md`: 추가 관리자 자격 증명 준비, 기존 관리자 보존과 아직 미연결인 기능
 - `public/`: 공개 HTML·CSS·이미지·폰트와 브라우저 JS (기존 공개 URL 유지)
 - `public/js/`: 브라우저 UI와 API 호출 모듈
 - `server/`: 로컬 Node 서버의 저장, 입력 검증, 비밀번호 모듈
@@ -131,6 +133,18 @@ Cloudflare Pages 배포에는 아래 바인딩과 환경 변수가 필요합니�
 ## 관리자 도구
 
 사이트 내비게이션이나 sitemap에는 관리자 링크를 두지 않아요. 설정과 배포를 마친 뒤 서비스의 `/staff728419`로 직접 접속해 주세요(`/staff728419.html`, `/staff728419/`도 같은 페이지예요). 이전 `/admin`, `/admin.html`, `/admin/`는 404이며 새 주소로 리다이렉트하지 않아요. 페이지에는 noindex와 엄격한 CSP를 적용하지만, 주소 변경은 2요소 인증을 대신하지 않아요. API 주소 `/api/admin/*`는 유지돼요.
+
+### 추가 관리자 자격 증명만 먼저 준비하기
+
+**이미 운영 중인 관리자의 ADMIN_TOKEN·ADMIN_TOTP_SECRET·ADMIN_SESSION_SECRET을 바꾸지 마세요.** 아래 1~3의 기존 관리자 발급 절차는 최초 설치용이에요. 추가 관리자마다 프로젝트 폴더의 개인 터미널에서 다음 도구를 직접 실행해요. 에이전트는 실행하지 않아요.
+
+```sh
+node scripts/admin-credentials-setup.mjs
+```
+
+사용 중인 ID와 겹치지 않는 소문자 영문·숫자 3~32자 ID를 정해 두 번 확인해요. 기존 `admin`은 예약돼 있어요. 도구는 개인 토큰과 TOTP 키, 각 보관명 `ADMIN_TOKEN_<대문자 ID>`·`ADMIN_TOTP_SECRET_<대문자 ID>`를 표시해요. 인증 앱의 발급자는 jihs-lostnfound, 계정명은 새 ID로 등록하고 6자리 코드로 연결을 확인해요. 같은 관리자 본인의 두 기기에 등록하고 ID·토큰·키는 비밀번호 관리자에 보관한 뒤 터미널 기록을 지워 주세요. 실제 값은 Git·문서·채팅에 넣지 않아요.
+
+**이번에는 준비·보관까지만 해요. 현재 로그인 서버는 추가 관리자 정보를 아직 사용하지 않아요.** 도구는 파일을 저장하거나 Cloudflare에 자동 등록하지 않고 기존 시크릿·DB도 조회하지 않아요. 지금은 대시보드의 기존 세 항목을 수정하지 마세요. 다중 관리자 로그인·개인별 OTP 재사용 방지·감사 ID 연결은 다음 작업이에요. 자세한 절차는 [추가 관리자 자격 증명 준비](docs/admin-credential-preparation.md)를 확인해 주세요.
 
 ### 1. 시크릿 준비
 
