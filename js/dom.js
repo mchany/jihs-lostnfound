@@ -10,7 +10,7 @@ export function formatDate(value) {
   return `${date.getFullYear()}.${String(date.getMonth() + 1).padStart(2, '0')}.${String(date.getDate()).padStart(2, '0')}`;
 }
 
-export const boardName = type => type === 'found' ? '주웠어요' : '분실했어요';
+export const boardName = type => type === 'found' ? '습득물' : '분실물';
 
 let toastTimer;
 export function showToast(message) {
