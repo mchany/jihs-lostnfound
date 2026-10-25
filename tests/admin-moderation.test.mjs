@@ -326,14 +326,14 @@ test('unreferenced photos retain old behavior and public cache policy remains un
   assert.equal((await f.admin('/api/admin/uploads/ABCDEF.PNG')).status, 200);
 });
 
-test('visibility audit failure preserves success, delete intent failure blocks deletion, and R2 failures stay successful', async t => {
+test('audit intent failure blocks visibility/deletion changes while R2 failures stay successful', async t => {
   const f = await fixture(t);
   const post = await f.create();
   const logs = [];
   t.mock.method(console, 'error', error => logs.push(String(error)));
   f.ADMIN_DB.sqlite.exec("CREATE TRIGGER test_audit_failure BEFORE INSERT ON admin_actions BEGIN SELECT RAISE(ABORT, 'test audit error'); END");
-  assert.equal((await f.admin(`/api/admin/posts/${post.id}/hide`, { method: 'POST' })).status, 200);
-  assert.equal(f.DB.sqlite.prepare('SELECT hidden FROM posts WHERE id = ?').get(post.id).hidden, 1);
+  assert.equal((await f.admin(`/api/admin/posts/${post.id}/hide`, { method: 'POST' })).status, 500);
+  assert.equal(f.DB.sqlite.prepare('SELECT hidden FROM posts WHERE id = ?').get(post.id).hidden, 0);
   assert.equal((await f.admin(`/api/admin/posts/${post.id}?force=1`, { method: 'DELETE' })).status, 500);
   assert.equal(f.objects.size, 1);
   assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM posts WHERE id = ?').get(post.id).n, 1);
@@ -494,12 +494,12 @@ test('final audit status failure cannot undo content deletion and leaves pending
   assert.equal(logs.length,1); noSecrets(logs);
 });
 
-test('both hide and restore succeed after content writes even if the separate audit insert fails', async t=>{
+test('both hide and restore leave content unchanged if the audit intent cannot be inserted', async t=>{
   const f=await fixture(t);const post=await f.create();
   const logs=[];t.mock.method(console,'error',error=>logs.push(String(error)));
   f.ADMIN_DB.sqlite.exec("CREATE TRIGGER test_audit_failure BEFORE INSERT ON admin_actions BEGIN SELECT RAISE(ABORT, 'test audit failure'); END");
-  assert.equal((await f.admin(`/api/admin/posts/${post.id}/hide`,{method:'POST'})).status,200);
-  assert.equal((await f.admin(`/api/admin/posts/${post.id}/unhide`,{method:'POST'})).status,200);
+  assert.equal((await f.admin(`/api/admin/posts/${post.id}/hide`,{method:'POST'})).status,500);
+  assert.equal((await f.admin(`/api/admin/posts/${post.id}/unhide`,{method:'POST'})).status,500);
   assert.equal(f.DB.sqlite.prepare('SELECT hidden FROM posts WHERE id = ?').get(post.id).hidden,0);
   assert.equal(f.ADMIN_DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_actions').get().n,0);
   assert.equal(logs.length,2);noSecrets(logs);

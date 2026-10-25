@@ -59,9 +59,14 @@
       <p id="loginNotice" class="notice" role="status" aria-live="polite"></p>
       <p class="security-note">로그인은 15분 동안 유지돼요. 사용을 마치면 로그아웃해 주세요.</p>
     </section>
-    <section id="workspace" hidden aria-label="게시물 관리">
+    <section id="workspace" hidden aria-label="관리자 작업 공간">
       <div class="session-bar"><div><p class="session-identity"><strong id="currentAdminId"></strong>님으로 접속했어요</p><p id="sessionExpiry"></p></div><button id="logoutButton" class="button quiet" type="button">로그아웃</button></div>
       <p id="actionNotice" class="notice" role="status" aria-live="polite"></p>
+      <div class="tabs workspace-tabs" role="tablist" aria-label="관리자 도구">
+        <button id="postsViewTab" type="button" role="tab" aria-selected="true" aria-controls="postsPanel" data-admin-view="posts">게시물 관리</button>
+        <button id="logsViewTab" type="button" role="tab" aria-selected="false" aria-controls="logsPanel" data-admin-view="logs">활동 로그</button>
+      </div>
+      <section id="postsPanel" role="tabpanel" aria-labelledby="postsViewTab">
       <div class="toolbar">
         <div class="tabs" role="tablist" aria-label="공개 상태">
           <button id="tabAll" type="button" role="tab" aria-selected="true" aria-controls="postList" data-status="all">전체</button>
@@ -77,6 +82,21 @@
       <div class="list-heading"><h2>게시물</h2><p id="listStatus" role="status" aria-live="polite"></p></div>
       <div id="postList" role="tabpanel" aria-labelledby="tabAll"></div>
       <button id="loadMore" class="button more-button" type="button" hidden>더 보기</button>
+      </section>
+      <section id="logsPanel" role="tabpanel" aria-labelledby="logsViewTab" hidden>
+        <div class="log-heading"><h2>활동 로그</h2><button id="refreshLogs" class="button quiet" type="button">새로고침</button></div>
+        <p class="hint">한국 시간(KST)으로 표시해요. 로그는 조회만 할 수 있고 수정하거나 삭제할 수 없어요.</p>
+        <label class="sr-only" for="logCategory">로그 종류</label>
+        <select id="logCategory" class="log-category">
+          <option value="all">모든 활동</option>
+          <option value="content">게시물·댓글 관리</option>
+          <option value="auth">로그인·로그아웃</option>
+        </select>
+        <p id="logNotice" class="notice" role="status" aria-live="polite"></p>
+        <p id="logStatus" class="hint" role="status" aria-live="polite"></p>
+        <ol id="activityLog" class="activity-log"></ol>
+        <button id="loadMoreLogs" class="button more-button" type="button" hidden>더 보기</button>
+      </section>
     </section>
   </main>
   <dialog id="detailDialog" class="detail-dialog" aria-labelledby="detailTitle">
