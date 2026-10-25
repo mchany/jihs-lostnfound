@@ -102,7 +102,7 @@ async function detailPost(db, id) {
 }
 
 
-async function setHidden(db, adminDb, type, id, hidden, nowMs) {
+async function setHidden(db, adminDb, type, id, hidden, nowMs, actorId) {
   // Table identifiers come solely from this fixed allowlist, never request data.
   const table = type === 'post' ? 'posts' : 'post_comments';
   const timestamp = new Date(nowMs).toISOString();
@@ -113,7 +113,7 @@ async function setHidden(db, adminDb, type, id, hidden, nowMs) {
     : db.prepare(`UPDATE ${table} SET hidden = ?, hidden_at = ? WHERE id = ?`).bind(0, null, id);
   const result = await statement.run();
   if (Number(result.meta?.changes) !== 1) throw missing(type);
-  try { await recordAdminAction(adminDb, hidden ? 'hide' : 'unhide', type, id); }
+  try { await recordAdminAction(adminDb, hidden ? 'hide' : 'unhide', type, id, 'ok', actorId); }
   catch {
     const error = new Error('Administrator visibility audit failed after content update.');
     console.error(error);
@@ -121,7 +121,7 @@ async function setHidden(db, adminDb, type, id, hidden, nowMs) {
   return adminJson({ ok: true });
 }
 
-async function deleteItem(db, adminDb, images, type, id, force, nowMs) {
+async function deleteItem(db, adminDb, images, type, id, force, nowMs, actorId) {
   const table = type === 'post' ? 'posts' : 'post_comments';
   const selection = type === 'post' ? 'id, photo, hidden, hidden_at' : 'id, hidden, hidden_at';
   const row = await db.prepare(`SELECT ${selection} FROM ${table} WHERE id = ? LIMIT ?`).bind(id, 1).first();
@@ -137,7 +137,7 @@ async function deleteItem(db, adminDb, images, type, id, force, nowMs) {
   const statement = db.prepare(`DELETE FROM ${table} WHERE ${conditions.join(' AND ')}`).bind(...values);
   // ADMIN_DB commits the intent before any destructive write to DB.
   // If this insert fails, execution never reaches DELETE or R2.
-  const auditId = await recordAdminAction(adminDb, force ? 'force_delete' : 'delete', type, id, 'pending');
+  const auditId = await recordAdminAction(adminDb, force ? 'force_delete' : 'delete', type, id, 'pending', actorId);
   try {
     const result = await statement.run();
     if (Number(result.meta?.changes) !== 1) {
@@ -186,7 +186,7 @@ async function adminPhoto(images, filename) {
 
 export async function handleModerationRequest(request, env) {
   try {
-    const { adminDb } = await requireAdmin(request, env);
+    const { adminDb, actorId } = await requireAdmin(request, env);
     const db = env.DB;
     if (!db) throw new AdminError(503, '관리자 기능이 설정되지 않았어요.');
     checkAdminOrigin(request);
@@ -206,8 +206,8 @@ export async function handleModerationRequest(request, env) {
     const id = validateId(inputId);
     const type = resource === 'posts' ? 'post' : 'comment';
     if (!action && type === 'post' && request.method === 'GET') return await detailPost(db, id);
-    if (action && request.method === 'POST') return await setHidden(db, adminDb, type, id, action === 'hide', nowMs);
-    if (!action && request.method === 'DELETE') return await deleteItem(db, adminDb, env.IMAGES, type, id, url.searchParams.get('force') === '1', nowMs);
+    if (action && request.method === 'POST') return await setHidden(db, adminDb, type, id, action === 'hide', nowMs, actorId);
+    if (!action && request.method === 'DELETE') return await deleteItem(db, adminDb, env.IMAGES, type, id, url.searchParams.get('force') === '1', nowMs, actorId);
     return adminJson({ error: '지원하지 않는 요청이에요.' }, 405);
   } catch (error) {
     return adminErrorResponse(error);

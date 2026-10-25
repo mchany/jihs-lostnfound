@@ -1,7 +1,9 @@
 const SESSION_KEY = 'jihs-admin-session';
 const $ = id => document.getElementById(id);
-const state = { expiresAt: 0, epoch: 0, revision: 0, cursor: null, status: 'all', query: '', loading: false, mutation: false, detailId: null, forceTarget: null };
-let listController, detailController;
+const state = { expiresAt: 0, epoch: 0, revision: 0, cursor: null, status: 'all', query: '', loading: false, mutation: false, detailId: null, forceTarget: null, adminId: '', authView: 'login' };
+let listController, detailController, authController;
+// A registration grant lives only in this page's memory, never in storage/DOM.
+let registrationToken = '', registrationExpiresAt = 0;
 const listUrls = new Set(), detailUrls = new Set(), deletionControls = new Set();
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -18,6 +20,28 @@ function notice(id, message = '', kind = '') {
 }
 function revoke(urls) { for (const url of urls) URL.revokeObjectURL(url); urls.clear(); }
 function storedSession() { try { return sessionStorage.getItem(SESSION_KEY); } catch { return null; } }
+function clearAuthInputs() {
+  for (const id of ['adminId', 'adminPassword', 'adminOtp', 'adminToken', 'registerOtp',
+    'newAdminId', 'newAdminPassword', 'newAdminPasswordConfirm']) $(id).value = '';
+}
+function authBusy(busy) {
+  for (const id of ['loginButton', 'verifyRegistrationButton', 'saveAccountButton']) $(id).disabled = busy;
+}
+function renderAuth(view) {
+  state.authView = view;
+  $('loginForm').hidden = view !== 'login';
+  $('registerEntry').hidden = view !== 'login';
+  $('registrationTokenForm').hidden = view !== 'register';
+  $('registrationAccountForm').hidden = view !== 'account';
+  $('loginTitle').textContent = view === 'login' ? '관리자 로그인' : view === 'register' ? '새 관리자 등록' : '아이디와 비밀번호 설정';
+  $('authIntro').textContent = view === 'login' ? '아이디, 비밀번호와 인증 앱의 코드를 입력해 주세요.'
+    : view === 'register' ? '발급받은 토큰과 인증 코드로 먼저 확인해요.' : '앞으로 로그인할 아이디와 비밀번호를 정해 주세요.';
+}
+function switchAuth(view) {
+  authController?.abort(); state.epoch++;
+  registrationToken = ''; registrationExpiresAt = 0;
+  clearAuthInputs(); authBusy(false); renderAuth(view); notice('loginNotice');
+}
 function sessionEnded(message = '세션이 만료됐어요. 다시 로그인해 주세요.') {
   try { sessionStorage.removeItem(SESSION_KEY); } catch { /* Stay signed out. */ }
   state.epoch++;
@@ -30,10 +54,11 @@ function sessionEnded(message = '세션이 만료됐어요. 다시 로그인해 
   detailController?.abort();
   revoke(listUrls); revoke(detailUrls); deletionControls.clear();
   $('postList').replaceChildren(); $('detailContent').replaceChildren();
-  $('adminToken').value = ''; $('adminOtp').value = ''; $('forceText').value = '';
+  authController?.abort(); registrationToken = ''; registrationExpiresAt = 0;
+  clearAuthInputs(); $('forceText').value = ''; state.adminId = ''; $('currentAdminId').textContent = '';
   for (const id of ['detailDialog', 'forceDialog']) if ($(id).open) $(id).close();
   $('workspace').hidden = true; $('loginPanel').hidden = false;
-  $('loginButton').disabled = false;
+  authBusy(false); renderAuth('login');
   notice('actionNotice'); notice('loginNotice', message, message ? 'error' : '');
 }
 function endedError() { return Object.assign(new Error('Session ended'), { name: 'SessionEnded' }); }
@@ -61,9 +86,16 @@ async function apiFetch(path, options = {}, login = false) {
   }
   if (epoch !== state.epoch) throw endedError();
   if (response.status === 401 || response.status === 429) {
-    sessionEnded(response.status === 401 ? '토큰 또는 인증 코드를 확인해 주세요.' : '요청이 많아요. 잠시 후 다시 시도해 주세요.');
+    const message = response.status === 429 ? '요청이 많아요. 잠시 후 다시 시도해 주세요.'
+      : login === 'register' ? '토큰 또는 인증 코드를 확인해 주세요.'
+      : login === 'account' ? '등록 시간이 만료됐거나 등록 정보가 변경됐어요. 토큰부터 다시 확인해 주세요.'
+      : login === 'login' ? '아이디, 비밀번호 또는 인증 코드를 확인해 주세요.' : '세션이 만료됐어요. 다시 로그인해 주세요.';
+    sessionEnded(message);
+    if (response.status === 401 && ['register', 'account'].includes(login)) renderAuth('register');
     throw endedError();
   }
+  if (login && response.status === 409) throw new Error('이미 등록된 토큰이거나 사용할 수 없는 아이디예요. 입력 내용을 확인해 주세요.');
+  if (login && response.status === 400) throw new Error('아이디와 비밀번호의 형식을 확인해 주세요.');
   if (!response.ok) throw new Error(failureMessage(response.status));
   return response;
 }
@@ -79,16 +111,24 @@ function formatDate(value) {
   const timestamp = Date.parse(value);
   return Number.isFinite(timestamp) ? dateFormat.format(timestamp) : '날짜 정보가 없어요';
 }
-function setExpiry(value) {
+function setExpiry(value, adminId = 'admin') {
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp) || timestamp <= Date.now() || timestamp > Date.now() + 15 * 60 * 1000 + 1000) {
     sessionEnded(); throw endedError();
   }
   state.expiresAt = timestamp;
+  state.adminId = adminId; $('currentAdminId').textContent = adminId;
+  registrationToken = ''; registrationExpiresAt = 0; clearAuthInputs();
   $('loginPanel').hidden = true; $('workspace').hidden = false;
   notice('loginNotice'); tick();
 }
 function tick() {
+  if (registrationExpiresAt) {
+    const remaining = Math.ceil((registrationExpiresAt - Date.now()) / 1000);
+    if (remaining <= 0) {
+      switchAuth('register'); notice('loginNotice', '등록 시간이 만료됐어요. 토큰과 새 인증 코드로 다시 확인해 주세요.', 'error');
+    } else $('registrationTimer').textContent = `등록 확인은 ${Math.floor(remaining / 60)}분 ${remaining % 60}초 동안 유효해요.`;
+  }
   if (!state.expiresAt) return;
   const seconds = Math.ceil((state.expiresAt - Date.now()) / 1000);
   if (seconds <= 0) { sessionEnded(); return; }
@@ -245,29 +285,78 @@ async function perform(target, action) {
   } catch (error) { showError(error); }
   finally { mutationBusy(false); }
 }
+async function acceptSession(result) {
+  if (typeof result.token !== 'string' || result.token.length > 1024
+    || typeof result.adminId !== 'string' || !/^[a-z][a-z0-9]{2,31}$/.test(result.adminId)) {
+    throw new Error('로그인 응답을 확인할 수 없어요.');
+  }
+  try { sessionStorage.setItem(SESSION_KEY, result.token); }
+  catch { throw new Error('이 브라우저에서는 세션을 저장할 수 없어요. 저장소 설정을 확인해 주세요.'); }
+  result.token = '';
+  setExpiry(result.expiresAt, result.adminId); await loadList();
+}
 $('loginForm').addEventListener('submit', async event => {
   event.preventDefault();
   if ($('loginButton').disabled) return;
-  let rawToken = $('adminToken').value, rawOtp = $('adminOtp').value;
-  const valid = Boolean(rawToken) && /^[0-9]{6}$/.test(rawOtp);
-  // Clear on every submission, before any network wait, including failed attempts.
-  $('adminToken').value = ''; $('adminOtp').value = '';
-  if (!valid) { rawToken = ''; rawOtp = ''; notice('loginNotice', '토큰 또는 인증 코드를 확인해 주세요.', 'error'); return; }
-  const headers = new Headers();
-  try { headers.set('Authorization', `Bearer ${rawToken}`); headers.set('X-Admin-OTP', rawOtp); }
-  catch { notice('loginNotice', '토큰 또는 인증 코드를 확인해 주세요.', 'error'); return; }
-  finally { rawToken = ''; rawOtp = ''; }
-  $('loginButton').disabled = true; notice('loginNotice', '확인하고 있어요.');
+  let id = $('adminId').value, password = $('adminPassword').value, otp = $('adminOtp').value;
+  const valid = /^[a-z][a-z0-9]{2,31}$/.test(id) && Boolean(password) && /^[0-9]{6}$/.test(otp);
+  clearAuthInputs();
+  if (!valid) { id = ''; password = ''; otp = ''; notice('loginNotice', '아이디, 비밀번호 또는 인증 코드를 확인해 주세요.', 'error'); return; }
+  let payload = JSON.stringify({ id, password });
+  const headers = new Headers({ 'Content-Type': 'application/json', 'X-Admin-OTP': otp });
+  id = ''; password = ''; otp = '';
+  const controller = authController = new AbortController(); authBusy(true); notice('loginNotice', '확인하고 있어요.');
   try {
-    const result = await apiJson('/api/admin/login', { method: 'POST', headers }, true);
-    if (typeof result.token !== 'string' || result.token.length > 1024) throw new Error('로그인 응답을 확인할 수 없어요.');
-    try { sessionStorage.setItem(SESSION_KEY, result.token); } catch { throw new Error('이 브라우저에서는 세션을 저장할 수 없어요. 저장소 설정을 확인해 주세요.'); }
-    result.token = '';
-    setExpiry(result.expiresAt); await loadList();
+    const result = await apiJson('/api/admin/login', { method: 'POST', headers, body: payload, signal: authController.signal }, 'login');
+    payload = ''; await acceptSession(result);
   } catch (error) {
-    if (!['SessionEnded', 'AbortError'].includes(error.name)) sessionEnded(error.message);
-  } finally { $('loginButton').disabled = false; }
+    showError(error, 'loginNotice');
+  } finally { payload = ''; if (authController === controller) authBusy(false); }
 });
+$('registrationTokenForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if ($('verifyRegistrationButton').disabled) return;
+  let token = $('adminToken').value, otp = $('registerOtp').value;
+  const valid = Boolean(token) && /^[0-9]{6}$/.test(otp);
+  clearAuthInputs();
+  if (!valid) { token = ''; otp = ''; notice('loginNotice', '토큰 또는 인증 코드를 확인해 주세요.', 'error'); return; }
+  const headers = new Headers();
+  try { headers.set('Authorization', `Bearer ${token}`); headers.set('X-Admin-OTP', otp); }
+  catch { notice('loginNotice', '토큰 또는 인증 코드를 확인해 주세요.', 'error'); return; }
+  finally { token = ''; otp = ''; }
+  const controller = authController = new AbortController(); authBusy(true); notice('loginNotice', '토큰을 확인하고 있어요.');
+  try {
+    const result = await apiJson('/api/admin/register/start', { method: 'POST', headers, signal: authController.signal }, 'register');
+    const expiresAt = Date.parse(result.expiresAt);
+    if (typeof result.registrationToken !== 'string' || result.registrationToken.length > 1024
+      || !Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 5 * 60 * 1000 + 1000) {
+      throw new Error('등록 응답을 확인할 수 없어요.');
+    }
+    registrationToken = result.registrationToken; result.registrationToken = '';
+    registrationExpiresAt = expiresAt; renderAuth('account'); notice('loginNotice'); tick();
+  } catch (error) { showError(error, 'loginNotice'); }
+  finally { if (authController === controller) authBusy(false); }
+});
+$('registrationAccountForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if ($('saveAccountButton').disabled) return;
+  let id = $('newAdminId').value, password = $('newAdminPassword').value, confirmation = $('newAdminPasswordConfirm').value;
+  const valid = /^[a-z][a-z0-9]{2,31}$/.test(id) && [...password].length >= 12 && password.length <= 128 && password === confirmation;
+  clearAuthInputs();
+  if (!valid) { id = ''; password = ''; confirmation = ''; notice('loginNotice', '아이디 형식과 12~128자 비밀번호, 비밀번호 확인을 살펴봐 주세요.', 'error'); return; }
+  if (!registrationToken || Date.now() >= registrationExpiresAt) { switchAuth('register'); notice('loginNotice', '토큰과 인증 코드부터 다시 확인해 주세요.', 'error'); return; }
+  let payload = JSON.stringify({ id, password }); id = ''; password = ''; confirmation = '';
+  const headers = new Headers({ 'Content-Type': 'application/json', Authorization: `Bearer ${registrationToken}` });
+  const controller = authController = new AbortController(); authBusy(true); notice('loginNotice', '계정을 등록하고 있어요.');
+  try {
+    const result = await apiJson('/api/admin/register/complete', { method: 'POST', headers, body: payload, signal: authController.signal }, 'account');
+    payload = ''; await acceptSession(result);
+  } catch (error) { showError(error, 'loginNotice'); }
+  finally { payload = ''; if (authController === controller) authBusy(false); }
+});
+document.querySelectorAll('[data-auth-view]').forEach(button => button.addEventListener('click', () => {
+  if (['login', 'register'].includes(button.dataset.authView)) switchAuth(button.dataset.authView);
+}));
 $('logoutButton').addEventListener('click', () => sessionEnded('로그아웃했어요.'));
 $('searchForm').addEventListener('submit', event => { event.preventDefault(); state.query = $('searchQuery').value.trim(); void loadList(); });
 document.querySelectorAll('[data-status]').forEach(button => button.addEventListener('click', () => {
@@ -291,12 +380,12 @@ theme(media.matches);
 $('themeButton').addEventListener('click', () => theme(document.documentElement.dataset.theme !== 'dark'));
 media.addEventListener('change', event => theme(event.matches));
 document.addEventListener('visibilitychange', tick);
-window.addEventListener('pagehide', () => { $('adminToken').value = ''; $('adminOtp').value = ''; revoke(listUrls); revoke(detailUrls); });
+window.addEventListener('pagehide', () => { clearAuthInputs(); registrationToken = ''; registrationExpiresAt = 0; authController?.abort(); revoke(listUrls); revoke(detailUrls); });
 setInterval(tick, 1000);
 async function bootstrap() {
-  $('loginButton').disabled = false;
+  authBusy(false);
   if (!storedSession()) return;
-  try { const session = await apiJson('/api/admin/session'); setExpiry(session.expiresAt); await loadList(); }
+  try { const session = await apiJson('/api/admin/session'); setExpiry(session.expiresAt, session.adminId || 'admin'); await loadList(); }
   catch (error) { if (error.name !== 'SessionEnded') sessionEnded(error.message); }
 }
 void bootstrap();
