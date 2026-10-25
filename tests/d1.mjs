@@ -44,3 +44,9 @@ export function memoryD1(schema = true, strictBind = true) {
   };
   return db;
 }
+
+export function memoryAdminD1(strictBind = true) {
+  const db = memoryD1(false, strictBind);
+  db.sqlite.exec(readFileSync(new URL('../cloudflare/admin/schema.sql', import.meta.url), 'utf8'));
+  return db;
+}

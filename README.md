@@ -37,6 +37,8 @@ Pages 프로젝트의 Settings → Functions → Bindings에서 두 바인딩을
 - D1 database: 변수 이름 `DB`, 위에서 만든 데이터베이스 선택
 - R2 bucket: 변수 이름 `IMAGES`, 위에서 만든 버킷 선택
 
+관리자 도구에는 별도 D1 `jihs-lostnfound-admin`과 `ADMIN_DB` 바인딩이 필요해요. 운영자의 승인 후 생성하고 **Production에만** 연결해요. Preview에는 `ADMIN_DB`와 관리자 시크릿을 등록하지 않아요. 공개 서비스의 기존 `DB`·`IMAGES` 설정은 유지해 주세요.
+
 Settings → Variables and Secrets에서 `PASSWORD_PEPPER`를 Secret으로 추가합니다. 값은 32자 이상의 임의 문자열로 만들고 GitHub에 커밋하거나 공개하지 마세요. 이 키는 게시물과 댓글 비밀번호 해시에 사용됩니다. Production 환경에 리소스와 secret을 연결한 뒤 프로젝트를 다시 배포합니다. 미리 보기 배포에서도 확인하려면 Preview 환경에도 같은 설정을 연결하세요.
 
 이제 Cloudflare가 제공하는 `*.pages.dev` 주소에서 게시물을 등록해 확인합니다. GitHub Pages 주소는 정적 파일만 제공하므로 API는 실행하지 않습니다. Cloudflare 배포 확인 후 Pages 주소를 새 서비스 주소로 바꾸거나, 사용자에게 Cloudflare 주소를 공유하세요.
@@ -60,8 +62,10 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 - `functions/_shared/photos.js`: 사진 삭제 공용 헬퍼
 - `scripts/admin-totp-setup.mjs`: 사용자가 직접 실행하는 TOTP 설정 도구
 - `cloudflare/migrations/`, `cloudflare/rollbacks/`: 승인 후 적용할 마이그레이션·롤백
+- `cloudflare/admin/schema.sql`, `cloudflare/admin/migrations/`, `cloudflare/admin/rollbacks/`: 별도 관리자 DB의 스키마·마이그레이션·롤백
 - `tests/`: 로컬 SQLite API 회귀·보안 검증
 - `docs/admin-stage1.md`, `docs/admin-stage2.md`, `docs/admin-stage3.md`: 단계별 작업·검증 기록
+- `docs/admin-stage4.md`: 관리자 저장소 분리, 원격 적용 결과와 남은 검증
 - `js/`: 브라우저 UI와 API 호출 모듈
 - `server/`: 로컬 Node 서버의 저장, 입력 검증, 비밀번호 모듈
 - `workers/resolved-post-cleanup/`: 해결된 게시물 자동 삭제 Worker
@@ -78,6 +82,7 @@ Cloudflare Pages 배포에는 아래 바인딩과 환경 변수가 필요합니�
 | 이름 | 종류 | 용도 |
 | --- | --- | --- |
 | `DB` | D1 바인딩 | 게시물·댓글 저장 |
+| `ADMIN_DB` | D1 바인딩, Production 전용 | TOTP 재사용 상태·감사 로그·관리자 요청 제한 저장 |
 | `IMAGES` | R2 바인딩 | 사진 저장 |
 | `PASSWORD_PEPPER` | 시크릿 | 비밀번호 해시 |
 | `TURNSTILE_SECRET_KEY` | 시크릿 | 게시 시 봇 검증 |
@@ -88,7 +93,7 @@ Cloudflare Pages 배포에는 아래 바인딩과 환경 변수가 필요합니�
 | `ACCESS_TEAM_DOMAIN` | 선택 변수 | Cloudflare Access 팀 호스트 이름(스킴·경로 제외) |
 | `ACCESS_AUD` | 선택 변수 | Cloudflare Access 애플리케이션의 AUD |
 
-세 관리자 시크릿은 모두 서로 달라야 해요. 하나라도 없거나 형식·길이·중복 조건을 만족하지 않으면 관리자 API가 503으로 비활성화돼요. `ACCESS_*`는 둘 다 없으면 검증을 건너뛰고, 하나만 설정하면 503을 반환해요. 실제 값은 코드·문서·로그에 넣지 않아요.
+세 관리자 시크릿은 모두 서로 달라야 해요. `ADMIN_DB`가 없거나 시크릿의 존재·형식·길이·중복 조건을 만족하지 않으면 관리자 API가 503으로 비활성화돼요. `ACCESS_*`는 둘 다 없으면 검증을 건너뛰고, 하나만 설정하면 503을 반환해요. 실제 값은 코드·문서·로그에 넣지 않아요.
 
 ## 사용
 
@@ -154,13 +159,25 @@ npx wrangler pages secret put ADMIN_TOTP_SECRET --project-name <프로젝트명>
 
 ### 4. 마이그레이션을 코드 배포보다 먼저 실행
 
-기존 운영 DB에는 관리자 코드를 배포하기 **전에** 아래 마이그레이션을 적용해야 해요. 운영자의 사전 승인, 스키마·행 수 점검, 유효한 백업 또는 Time Travel 복원 지점 확보 후에만 실행해요.
+관리자 코드를 배포하기 **전에** 두 DB의 마이그레이션을 각각 적용해야 해요. 아래 명령은 실행 절차이며 자동 적용하지 않아요. 각 원격 쓰기 전에 SQL 전문·롤백을 검토하고 운영자의 별도 승인을 받아요. 기존 DB의 스키마·행 수를 점검하고 유효한 백업 또는 Time Travel 복원 지점을 확보해 주세요.
+
+먼저 승인 후 새 D1 `jihs-lostnfound-admin`을 생성하고 실제 ID를 `wrangler.toml`의 Production `ADMIN_DB`에 연결해요. 생성 전에는 ID 자리표시자를 넣지 않아요. 관리자 DB의 번호는 게시물 DB와 독립적으로 시작해요.
 
 ```sh
-npx wrangler d1 execute jungil-lost-and-found --remote --file cloudflare/migrations/0001_admin_security.sql
+npx wrangler d1 execute ADMIN_DB --env production --remote --file cloudflare/admin/migrations/0001_admin_storage.sql
 ```
 
-이미 적용되었으면 다시 실행하지 않아요. 기존 운영 DB에 신규 설치용 schema.sql을 대신 실행하지 마세요. 신규 DB는 최종 schema.sql을 사용하며 0001을 중복 적용하지 않아요. 롤백 SQL도 별도 승인 후에만 사용해요. 적용 전후 posts와 post_comments 행 수가 같고 hidden 기본값이 0인지 확인해 주세요. 사용자 게시물은 테스트에 쓰지 않아요. Preview가 운영 DB/R2와 공유될 수 있음도 고려해 주세요.
+그다음 기존 게시물 DB에 숨김 컬럼이 아직 없을 때만 아래 파일을 적용해요.
+
+```sh
+npx wrangler d1 execute DB --env production --remote --file cloudflare/migrations/0001_admin_security.sql
+```
+
+이미 적용되었으면 다시 실행하지 않아요. 기존 운영 DB에 신규 설치용 schema.sql을 대신 실행하지 마세요. 신규 설치 시 게시물 DB에는 `cloudflare/schema.sql`, 관리자 DB에는 `cloudflare/admin/schema.sql`을 사용하고 같은 DB에 0001을 중복 적용하지 않아요. 롤백 파일은 각각 `cloudflare/rollbacks/0001_admin_security.sql`, `cloudflare/admin/rollbacks/0001_admin_storage.sql`이며 별도 승인 후에만 사용해요. 게시물 롤백은 공용 `rate_limits`를 보존해요.
+
+관리자 DB의 세 테이블과 `admin_totp_state` 초기 행 `(1, 0)`, 기존 DB의 게시물·댓글 행 수 유지와 `hidden` 기본값 0을 확인해요. 기존 DB에 이미 관리자 테이블이 있는 설치라면 이 절차를 그대로 실행하지 말고 데이터 이관을 먼저 검토해 주세요. 기존 TOTP step은 큰 값을 유지하고, 기존 감사 기록은 `status = 'ok'`로 이관하며 로그인 제한 기록은 옮기지 않아요. 원본 관리자 테이블은 새 코드의 운영 검증 이후 별도 지시가 있을 때까지 보존해요. 이 저장소의 2026-10-25 점검은 관리자 테이블이 없는 케이스 B였어요.
+
+Pages 환경별 설정은 [공식 문서](https://developers.cloudflare.com/pages/functions/wrangler-configuration/#production-and-preview-deployments)를 따라요. Production의 D1 목록을 재정의할 때 `DB`와 `ADMIN_DB`를 함께 적고, 다른 비상속 설정인 `IMAGES` 등도 빠짐없이 유지해요. 최상위·Preview에는 `ADMIN_DB`를 넣지 않으며 관리자 시크릿은 파일에 쓰지 않아요. 2026-10-25 사용자 승인으로 새 DB를 생성하고 실제 ID를 루트 설정의 Production 바인딩에 반영했으며, 두 원격 마이그레이션도 적용했어요. **해당 운영 DB에 위 0001 파일을 다시 적용하지 마세요.** Wrangler CLI에 로그인 정보가 없어 연결된 Cloudflare 확장의 원격 D1 API로 파일 전문을 실행했어요. 마이그레이션 이력 테이블을 별도로 만들지 않았으므로 향후 `migrations apply` 사용 전 실제 스키마와 적용 기록을 먼저 대조해요. 코드 푸시·배포는 아직 하지 않았어요. 사용자 게시물은 테스트에 쓰지 않아요. Preview가 운영 DB/R2와 공유될 수 있음도 고려해 주세요.
 
 코드 푸시·Production 배포는 별도 승인 후 진행해요. 새 빌드 로그에서 의존성 설치와 Functions 번들 성공을 모두 확인해 주세요. 이 저장소의 준비만으로 운영에 적용된 것은 아니에요.
 
@@ -198,11 +215,13 @@ curl 'https://<서비스주소>/api/admin/posts?status=all&limit=20' \
 
 보안 모델은 토큰 + TOTP의 2요소 로그인, D1의 원자적 TOTP 재사용 방지, HMAC 서명 15분 세션, 숨김 후 7일 보호, 변경 감사 로그와 출처 검사로 구성돼요. 감사에는 토큰·OTP·원문 IP·비밀번호 파생값을 남기지 않아요. 요청 실패 잠금과 일반 요청 제한도 적용돼요.
 
+인증·TOTP step·감사·관리자 제한은 `ADMIN_DB`에, 게시물·댓글·숨김 상태는 `DB`에 저장해요. 두 DB를 묶는 트랜잭션은 없어요. 숨김·복구는 게시물 변경 후 감사를 기록하며 감사 실패만으로 성공한 변경을 되돌리지 않아요. 영구 삭제는 먼저 `pending` 감사를 기록하고, 그 기록이 실패하면 삭제하지 않아요. 게시물 DB 삭제 성공 시 `ok`, 실패 시 `failed`로 갱신해요. 마지막 상태 갱신이 실패하면 이미 완료된 삭제는 성공 응답을 유지하고 `pending`이 남으므로 운영자가 두 DB를 확인해야 해요. R2 삭제 실패도 기존처럼 성공 응답과 안전한 오류 로그를 남겨요.
+
 ### 로컬 서버 지원 범위
 
 **로컬 서버는 관리자 도구 미지원**이에요. npm start의 JSON 서버에서는 관리자 페이지와 세 경로의 보안 헤더를 미리 볼 수 있지만 관리자 로그인·조작 API는 제공하지 않아요. posts.json에 관리자 전용 상태를 새로 쓰지 않으며, 환경변수를 설정해도 관리자 API가 활성화되지 않아요.
 
-D1의 원자적 TOTP step 소비, IP/전역 잠금, 감사 트랜잭션을 JSON 저장소에 따로 구현하면 인증 동작이 이중화되고 보안 검증 범위가 커지기 때문이에요. 이를 급하게 단순화하는 대신 Pages Functions API를 유지했어요. 실제 동작은 설정된 Pages 환경에서 확인해 주세요. npm test의 메모리 SQLite API 검증과 로컬 모의 API를 이용한 브라우저 UI 검증은 운영 배포 검증과 구분해요.
+D1의 원자적 TOTP step 소비, IP/전역 잠금, 감사 저장을 JSON 저장소에 따로 구현하면 인증 동작이 이중화되고 보안 검증 범위가 커지기 때문이에요. Pages Functions API를 유지했어요. `wrangler pages dev` 검증에는 원격 리소스 대신 별도 로컬 `DB`·`ADMIN_DB`와 R2를 사용해요. 4단계의 Windows 환경에서는 Wrangler 런타임이 시작되지 않아 `--local` 마이그레이션과 Pages 실제 실행은 확인하지 못했어요. `npm test`의 분리된 SQLite API 검증은 통과했으며 운영 배포 검증과 구분해요. 재현 명령과 미완료 항목은 `docs/admin-stage4.md`에 있어요.
 
 ## 보안 운영
 

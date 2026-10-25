@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { timingSafeEqual, webcrypto } from 'node:crypto';
-import { memoryD1 } from './d1.mjs';
+import { memoryD1, memoryAdminD1 } from './d1.mjs';
 import { getAdminConfig, issueAdminSession } from '../functions/_shared/admin.js';
 import { onRequest as postRoute } from '../functions/api/admin/posts/[[path]].js';
 import { onRequest as listRoute } from '../functions/api/admin/posts/index.js';
@@ -25,9 +25,10 @@ Object.defineProperty(webcrypto.subtle, 'timingSafeEqual', {
 async function fixture(t) {
   t.mock.method(Date, 'now', () => NOW);
   const DB = memoryD1(true, false);
+  const ADMIN_DB = memoryAdminD1();
   const objects = new Map();
   const ids = new Set();
-  const env = { DB, ADMIN_TOKEN: TOKEN_FIXTURE, ADMIN_SESSION_SECRET: SESSION_FIXTURE,
+  const env = { DB, ADMIN_DB, ADMIN_TOKEN: TOKEN_FIXTURE, ADMIN_SESSION_SECRET: SESSION_FIXTURE,
     ADMIN_TOTP_SECRET: RFC_SECRET,
     PASSWORD_PEPPER: 'public-api-unit-test-fixture-not-a-real-secret', TURNSTILE_SECRET_KEY: 'test-only',
     IMAGES: {
@@ -107,9 +108,9 @@ async function fixture(t) {
     assert.equal(DB.sqlite.prepare('SELECT COUNT(*) AS n FROM posts').get().n, 0);
     assert.equal(DB.sqlite.prepare('SELECT COUNT(*) AS n FROM post_comments').get().n, 0);
     assert.equal(objects.size, 0);
-    DB.sqlite.close();
+    DB.sqlite.close(); ADMIN_DB.sqlite.close();
   });
-  return { env, DB, objects, ids, config, session, expired: unauthorized.token, admin, pub, photo, create, addComment, seed };
+  return { env, DB, ADMIN_DB, objects, ids, config, session, expired: unauthorized.token, admin, pub, photo, create, addComment, seed };
 }
 function noSecrets(value) {
   const text = JSON.stringify(value);
@@ -233,7 +234,7 @@ test('post deletion enforces seven days, force audits, CASCADE and database-befo
   response = await f.admin(`/api/admin/posts/${post.id}?force=1`, { method: 'DELETE' });
   assert.equal(response.status, 200);
   assert.equal(f.objects.size, 0);
-  const audits = f.DB.sqlite.prepare('SELECT action FROM admin_actions WHERE target_id = ?').all(post.id);
+  const audits = f.ADMIN_DB.sqlite.prepare('SELECT action FROM admin_actions WHERE target_id = ?').all(post.id);
   assert.equal(audits.at(-1).action, 'force_delete');
   noSecrets(audits);
 });
@@ -250,7 +251,7 @@ test('seven-day boundary succeeds for post and comment; visible items need force
   assert.equal((await f.admin(`/api/admin/comments/${comment.id}`, { method: 'DELETE' })).status, 200);
   const second = await f.addComment(post.id, 'force');
   assert.equal((await f.admin(`/api/admin/comments/${second.id}?force=1`, { method: 'DELETE' })).status, 200);
-  const commentAudit = f.DB.sqlite.prepare('SELECT action, target_type FROM admin_actions WHERE target_id = ? ORDER BY rowid DESC LIMIT 1').get(second.id);
+  const commentAudit = f.ADMIN_DB.sqlite.prepare('SELECT action, target_type FROM admin_actions WHERE target_id = ? ORDER BY rowid DESC LIMIT 1').get(second.id);
   assert.equal(commentAudit.action, 'force_delete');
   assert.equal(commentAudit.target_type, 'comment');
   await f.admin(`/api/admin/posts/${post.id}/hide`, { method: 'POST' });
@@ -259,7 +260,7 @@ test('seven-day boundary succeeds for post and comment; visible items need force
   f.DB.sqlite.prepare('UPDATE posts SET hidden_at = ? WHERE id = ?').run(new Date(NOW - WEEK).toISOString(), post.id);
   assert.equal((await f.admin(`/api/admin/posts/${post.id}`, { method: 'DELETE' })).status, 200);
   assert.equal(f.objects.size, 0);
-  assert.equal(f.DB.sqlite.prepare('SELECT action FROM admin_actions WHERE target_id = ? ORDER BY rowid DESC LIMIT 1').get(post.id).action, 'delete');
+  assert.equal(f.ADMIN_DB.sqlite.prepare('SELECT action FROM admin_actions WHERE target_id = ? ORDER BY rowid DESC LIMIT 1').get(post.id).action, 'delete');
 });
 
 test('admin search escapes LIKE wildcards/backslash and pagination is stable for tied timestamps', async t => {
@@ -325,18 +326,18 @@ test('unreferenced photos retain old behavior and public cache policy remains un
   assert.equal((await f.admin('/api/admin/uploads/ABCDEF.PNG')).status, 200);
 });
 
-test('audit failure rolls back hide/delete and R2 deletion failure logs a safe error but returns success', async t => {
+test('visibility audit failure preserves success, delete intent failure blocks deletion, and R2 failures stay successful', async t => {
   const f = await fixture(t);
   const post = await f.create();
   const logs = [];
   t.mock.method(console, 'error', error => logs.push(String(error)));
-  f.DB.sqlite.exec("CREATE TRIGGER test_audit_failure BEFORE INSERT ON admin_actions BEGIN SELECT RAISE(ABORT, 'test audit error'); END");
-  assert.equal((await f.admin(`/api/admin/posts/${post.id}/hide`, { method: 'POST' })).status, 500);
-  assert.equal(f.DB.sqlite.prepare('SELECT hidden FROM posts WHERE id = ?').get(post.id).hidden, 0);
+  f.ADMIN_DB.sqlite.exec("CREATE TRIGGER test_audit_failure BEFORE INSERT ON admin_actions BEGIN SELECT RAISE(ABORT, 'test audit error'); END");
+  assert.equal((await f.admin(`/api/admin/posts/${post.id}/hide`, { method: 'POST' })).status, 200);
+  assert.equal(f.DB.sqlite.prepare('SELECT hidden FROM posts WHERE id = ?').get(post.id).hidden, 1);
   assert.equal((await f.admin(`/api/admin/posts/${post.id}?force=1`, { method: 'DELETE' })).status, 500);
   assert.equal(f.objects.size, 1);
   assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM posts WHERE id = ?').get(post.id).n, 1);
-  f.DB.sqlite.exec('DROP TRIGGER test_audit_failure');
+  f.ADMIN_DB.sqlite.exec('DROP TRIGGER test_audit_failure');
   const originalDelete = f.env.IMAGES.delete;
   const failedDelete = t.mock.method(f.env.IMAGES, 'delete', async () => { throw new Error(TOKEN_FIXTURE); });
   const response = await f.admin(`/api/admin/posts/${post.id}?force=1`, { method: 'DELETE' });
@@ -353,18 +354,26 @@ test('a concurrent restore between eligibility read and DELETE cannot bypass the
   const post = await f.create();
   await f.admin(`/api/admin/posts/${post.id}/hide`, { method: 'POST' });
   f.DB.sqlite.prepare('UPDATE posts SET hidden_at = ? WHERE id = ?').run(new Date(NOW - WEEK).toISOString(), post.id);
-  const batch = f.DB.batch;
+  const prepare = f.DB.prepare;
   let restored = false;
-  t.mock.method(f.DB, 'batch', async statements => {
-    if (!restored) {
-      restored = true;
-      f.DB.sqlite.prepare('UPDATE posts SET hidden = ?, hidden_at = ? WHERE id = ?').run(0, null, post.id);
+  t.mock.method(f.DB, 'prepare', sql => {
+    const statement = prepare(sql);
+    if (sql.startsWith('DELETE FROM posts')) {
+      const run = statement.run;
+      statement.run = async function() {
+        if (!restored) {
+          restored = true;
+          f.DB.sqlite.prepare('UPDATE posts SET hidden = ?, hidden_at = ? WHERE id = ?').run(0, null, post.id);
+        }
+        return run.call(statement);
+      };
     }
-    return batch(statements);
+    return statement;
   });
   assert.equal((await f.admin(`/api/admin/posts/${post.id}`, { method: 'DELETE' })).status, 409);
   assert.equal(f.objects.size, 1);
-  assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_actions WHERE action = ? AND target_id = ?').get('delete', post.id).n, 0);
+  assert.equal(f.ADMIN_DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_actions WHERE action = ? AND target_id = ?').get('delete', post.id).n, 1);
+  assert.equal(f.ADMIN_DB.sqlite.prepare('SELECT status FROM admin_actions WHERE action = ? AND target_id = ?').get('delete', post.id).status, 'failed');
 });
 
 test('visible public post/comment CRUD, password errors and Turnstile failure keep their contracts', async t => {
@@ -413,4 +422,85 @@ test('missing/invalid/future hidden timestamps fail closed and force remains exp
     }
   }
   assert.equal((await f.admin(`/api/admin/posts/${id}?force=1`, { method: 'DELETE' })).status, 200);
+});
+
+test('ADMIN_DB missing disables every admin route while the public API continues unchanged', async t => {
+  const f = await fixture(t);
+  await f.create();
+  t.mock.method(console, 'error', () => {});
+  delete f.env.ADMIN_DB;
+  const routes = [
+    ['/api/admin/login', 'POST'], ['/api/admin/session', 'GET'], ['/api/admin/posts', 'GET'],
+    [`/api/admin/posts/${MISSING_ID}`, 'GET'], [`/api/admin/posts/${MISSING_ID}`, 'DELETE'],
+    [`/api/admin/posts/${MISSING_ID}/hide`, 'POST'], [`/api/admin/posts/${MISSING_ID}/unhide`, 'POST'],
+    [`/api/admin/comments/${MISSING_ID}`, 'DELETE'], [`/api/admin/comments/${MISSING_ID}/hide`, 'POST'],
+    [`/api/admin/comments/${MISSING_ID}/unhide`, 'POST'], ['/api/admin/uploads/abcd.png', 'GET']
+  ];
+  for (const [path,method] of routes) {
+    const response = await f.admin(path,{method});
+    assert.equal(response.status,503);
+    assert.equal((await response.json()).error,'관리자 기능이 설정되지 않았어요.');
+  }
+  assert.equal((await f.pub('/api/posts')).status,200);
+  assert.equal(f.ADMIN_DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_actions').get().n,0);
+});
+
+test('delete intent commits pending before the content DELETE and completes ok in the other database', async t => {
+  const f = await fixture(t);
+  const post = await f.create();
+  const prepare = f.DB.prepare;
+  let observedPending = false;
+  t.mock.method(f.DB,'prepare',sql=>{
+    assert.ok(!/admin_actions|admin_totp_state|admin_rate_limits/.test(sql));
+    const statement=prepare(sql);
+    if(sql.startsWith('DELETE FROM posts')){
+      const run=statement.run;
+      statement.run=async function(){
+        const audit=f.ADMIN_DB.sqlite.prepare('SELECT status FROM admin_actions WHERE target_id = ?').get(post.id);
+        assert.equal(audit.status,'pending'); observedPending=true;
+        return run.call(statement);
+      };
+    }
+    return statement;
+  });
+  const response=await f.admin(`/api/admin/posts/${post.id}?force=1`,{method:'DELETE'});
+  assert.equal(response.status,200); assert.equal(observedPending,true);
+  assert.equal(f.ADMIN_DB.sqlite.prepare('SELECT status FROM admin_actions WHERE target_id = ?').get(post.id).status,'ok');
+  assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM posts WHERE id = ?').get(post.id).n,0);
+  assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM rate_limits').get().n,0);
+  const names=f.DB.sqlite.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(r=>r.name);
+  assert.ok(!names.includes('admin_actions')&&!names.includes('admin_totp_state')&&!names.includes('admin_rate_limits'));
+});
+
+test('a failed content deletion leaves a committed failed audit and keeps the post and image', async t => {
+  const f=await fixture(t); const post=await f.create();
+  t.mock.method(console,'error',()=>{});
+  f.DB.sqlite.exec("CREATE TRIGGER test_delete_failure BEFORE DELETE ON posts BEGIN SELECT RAISE(ABORT, 'test deletion failure'); END");
+  try{
+    assert.equal((await f.admin(`/api/admin/posts/${post.id}?force=1`,{method:'DELETE'})).status,500);
+    assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM posts WHERE id = ?').get(post.id).n,1);
+    assert.equal(f.ADMIN_DB.sqlite.prepare('SELECT status FROM admin_actions WHERE target_id = ?').get(post.id).status,'failed');
+    assert.equal(f.objects.size,1);
+  } finally {f.DB.sqlite.exec('DROP TRIGGER test_delete_failure');}
+});
+
+test('final audit status failure cannot undo content deletion and leaves pending for reconciliation', async t=>{
+  const f=await fixture(t); const post=await f.create();
+  const logs=[];t.mock.method(console,'error',error=>logs.push(String(error)));
+  f.ADMIN_DB.sqlite.exec("CREATE TRIGGER test_status_failure BEFORE UPDATE OF status ON admin_actions WHEN NEW.status = 'ok' BEGIN SELECT RAISE(ABORT, 'test status failure'); END");
+  assert.equal((await f.admin(`/api/admin/posts/${post.id}?force=1`,{method:'DELETE'})).status,200);
+  assert.equal(f.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM posts WHERE id = ?').get(post.id).n,0);
+  assert.equal(f.ADMIN_DB.sqlite.prepare('SELECT status FROM admin_actions WHERE target_id = ?').get(post.id).status,'pending');
+  assert.equal(logs.length,1); noSecrets(logs);
+});
+
+test('both hide and restore succeed after content writes even if the separate audit insert fails', async t=>{
+  const f=await fixture(t);const post=await f.create();
+  const logs=[];t.mock.method(console,'error',error=>logs.push(String(error)));
+  f.ADMIN_DB.sqlite.exec("CREATE TRIGGER test_audit_failure BEFORE INSERT ON admin_actions BEGIN SELECT RAISE(ABORT, 'test audit failure'); END");
+  assert.equal((await f.admin(`/api/admin/posts/${post.id}/hide`,{method:'POST'})).status,200);
+  assert.equal((await f.admin(`/api/admin/posts/${post.id}/unhide`,{method:'POST'})).status,200);
+  assert.equal(f.DB.sqlite.prepare('SELECT hidden FROM posts WHERE id = ?').get(post.id).hidden,0);
+  assert.equal(f.ADMIN_DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_actions').get().n,0);
+  assert.equal(logs.length,2);noSecrets(logs);
 });

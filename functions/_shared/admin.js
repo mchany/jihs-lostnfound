@@ -47,6 +47,7 @@ function canonicalBase32(value) {
 }
 
 export function getAdminConfig(env) {
+  if (!env.ADMIN_DB) throw new AdminError(503, CONFIG_ERROR);
   const token = env.ADMIN_TOKEN;
   const sessionSecret = env.ADMIN_SESSION_SECRET;
   const totp = canonicalBase32(env.ADMIN_TOTP_SECRET);
@@ -248,17 +249,17 @@ function rateLimited(until, nowMs) {
 
 export async function checkAdminRateLimit(db, ipHash, nowMs = Date.now()) {
   const row = await db.prepare(`
-    INSERT INTO rate_limits (key, count, reset_at) VALUES (?, ?, ?)
+    INSERT INTO admin_rate_limits (key, count, reset_at) VALUES (?, ?, ?)
     ON CONFLICT(key) DO UPDATE SET
-      count = CASE WHEN rate_limits.reset_at <= ? THEN 1 ELSE rate_limits.count + 1 END,
-      reset_at = CASE WHEN rate_limits.reset_at <= ? THEN excluded.reset_at ELSE rate_limits.reset_at END
+      count = CASE WHEN admin_rate_limits.reset_at <= ? THEN 1 ELSE admin_rate_limits.count + 1 END,
+      reset_at = CASE WHEN admin_rate_limits.reset_at <= ? THEN excluded.reset_at ELSE admin_rate_limits.reset_at END
     RETURNING count, reset_at
   `).bind(`admin:request:${ipHash}`, 1, nowMs + TEN_MINUTES, nowMs, nowMs).first();
   if (row.count > 300) throw rateLimited(row.reset_at, nowMs);
   // Low probability, bounded cleanup; touch only this feature's expired keys.
   if (crypto.getRandomValues(new Uint8Array(1))[0] === 0) {
-    await db.prepare(`DELETE FROM rate_limits WHERE key IN (
-      SELECT key FROM rate_limits WHERE key LIKE ? AND reset_at <= ? LIMIT ?
+    await db.prepare(`DELETE FROM admin_rate_limits WHERE key IN (
+      SELECT key FROM admin_rate_limits WHERE key LIKE ? AND reset_at <= ? LIMIT ?
     )`).bind('admin:%', nowMs, 100).run();
   }
 }
@@ -266,7 +267,7 @@ export async function checkAdminRateLimit(db, ipHash, nowMs = Date.now()) {
 function ipFailureKey(ipHash) { return `admin:login:ip:${ipHash}`; }
 
 export async function checkLoginLock(db, ipHash, nowMs = Date.now()) {
-  const rows = await db.prepare(`SELECT reset_at FROM rate_limits
+  const rows = await db.prepare(`SELECT reset_at FROM admin_rate_limits
     WHERE reset_at > ? AND ((key = ? AND count >= ?) OR (key = ? AND count >= ?))
     ORDER BY reset_at DESC LIMIT ?
   `).bind(nowMs, ipFailureKey(ipHash), 5, GLOBAL_LOCK, 1, 1).all();
@@ -280,29 +281,32 @@ function actionValues(action, targetType, targetId, nowMs) {
   return [crypto.randomUUID(), action, targetType, targetId, new Date(nowMs).toISOString()];
 }
 
-export async function recordAdminAction(db, action, targetType, targetId, options = {}) {
+export async function recordAdminAction(adminDb, action, targetType, targetId, status = 'ok') {
+  if (!['pending', 'ok', 'failed'].includes(status)) throw new Error('Invalid admin audit status');
   const values = actionValues(action, targetType, targetId, Date.now());
-  const statement = options.afterChange
-    ? db.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at)
-        SELECT ?, ?, ?, ?, ? WHERE changes() = ?`).bind(...values, 1)
-    : db.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at)
-        VALUES (?, ?, ?, ?, ?)`).bind(...values);
-  // Defer only to place this statement immediately after a mutation in a D1 batch.
-  return options.statementOnly ? statement : statement.run();
+  await adminDb.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at, status)
+    VALUES (?, ?, ?, ?, ?, ?)`).bind(...values, status).run();
+  return values[0];
+}
+
+export async function updateAdminActionStatus(adminDb, id, status) {
+  if (!['pending', 'ok', 'failed'].includes(status) || typeof id !== 'string') throw new Error('Invalid admin audit update');
+  const result = await adminDb.prepare('UPDATE admin_actions SET status = ? WHERE id = ?').bind(status, id).run();
+  if (Number(result.meta?.changes) !== 1) throw new Error('Admin audit entry not found');
 }
 
 // Recheck locks inside each transactional batch: concurrent requests cannot extend
 // an active lock, consume a step while locked, or keep writing failed-login audits.
-const UNLOCKED = `NOT EXISTS (SELECT 1 FROM rate_limits WHERE reset_at > ?
+const UNLOCKED = `NOT EXISTS (SELECT 1 FROM admin_rate_limits WHERE reset_at > ?
   AND ((key = ? AND count >= ?) OR (key = ? AND count >= ?)))`;
 function lockParams(ipHash, nowMs) { return [nowMs, ipFailureKey(ipHash), 5, GLOBAL_LOCK, 1]; }
 
 export async function recordLoginFailure(db, ipHash, nowMs = Date.now()) {
   const upsertFailure = (key, duration) => db.prepare(`
-    INSERT INTO rate_limits (key, count, reset_at) SELECT ?, ?, ? WHERE ${UNLOCKED}
+    INSERT INTO admin_rate_limits (key, count, reset_at) SELECT ?, ?, ? WHERE ${UNLOCKED}
     ON CONFLICT(key) DO UPDATE SET
-      count = CASE WHEN rate_limits.reset_at <= ? THEN 1 ELSE rate_limits.count + 1 END,
-      reset_at = CASE WHEN rate_limits.reset_at <= ? THEN excluded.reset_at ELSE rate_limits.reset_at END
+      count = CASE WHEN admin_rate_limits.reset_at <= ? THEN 1 ELSE admin_rate_limits.count + 1 END,
+      reset_at = CASE WHEN admin_rate_limits.reset_at <= ? THEN excluded.reset_at ELSE admin_rate_limits.reset_at END
   `).bind(key, 1, nowMs + duration, ...lockParams(ipHash, nowMs), nowMs, nowMs);
   // Global increment precedes IP increment so the fifth IP failure counts globally.
   await db.batch([
@@ -311,10 +315,10 @@ export async function recordLoginFailure(db, ipHash, nowMs = Date.now()) {
       .bind(...actionValues('login_failed', 'admin', 'admin', nowMs), ...lockParams(ipHash, nowMs)),
     upsertFailure(GLOBAL_FAILURES, HOUR),
     upsertFailure(ipFailureKey(ipHash), TEN_MINUTES),
-    db.prepare(`INSERT INTO rate_limits (key, count, reset_at)
-      SELECT ?, ?, ? FROM rate_limits WHERE key = ? AND count > ? AND reset_at > ?
+    db.prepare(`INSERT INTO admin_rate_limits (key, count, reset_at)
+      SELECT ?, ?, ? FROM admin_rate_limits WHERE key = ? AND count > ? AND reset_at > ?
       ON CONFLICT(key) DO UPDATE SET count = excluded.count, reset_at = excluded.reset_at
-      WHERE rate_limits.reset_at <= ?`)
+      WHERE admin_rate_limits.reset_at <= ?`)
       .bind(GLOBAL_LOCK, 1, nowMs + SESSION_SECONDS * 1000, GLOBAL_FAILURES, 30, nowMs, nowMs)
   ]);
   await checkLoginLock(db, ipHash, nowMs);
@@ -334,14 +338,13 @@ export async function consumeTotpStep(db, step, ipHash, nowMs = Date.now()) {
 
 async function prepareAdminRequest(request, env, nowMs) {
   const config = getAdminConfig(env);
-  if (!env.DB) throw new AdminError(503, CONFIG_ERROR);
-  // Without opting into read replication, D1 routes these queries to primary.
-  const db = env.DB;
+  // Authentication and request limits never access the content database.
+  const adminDb = env.ADMIN_DB;
   const ipHash = await hashIp(request, env);
-  await checkAdminRateLimit(db, ipHash, nowMs);
+  await checkAdminRateLimit(adminDb, ipHash, nowMs);
   await verifyAccessJwt(request, config, nowMs);
   checkAdminOrigin(request);
-  return { config, db, ipHash };
+  return { config, adminDb, ipHash };
 }
 
 export async function requireAdmin(request, env, nowMs = Date.now()) {
@@ -355,16 +358,16 @@ export async function handleAdminRequest(request, env) {
   const path = new URL(request.url).pathname;
   try {
     if (path === '/api/admin/login' && request.method === 'POST') {
-      const { config, db, ipHash } = await prepareAdminRequest(request, env, nowMs);
-      await checkLoginLock(db, ipHash, nowMs);
+      const { config, adminDb, ipHash } = await prepareAdminRequest(request, env, nowMs);
+      await checkLoginLock(adminDb, ipHash, nowMs);
       const [tokenValid, step] = await Promise.all([
         verifyAdminToken(request, config),
         verifyTotp(config.totpSecret, request.headers.get('X-Admin-OTP'), nowMs)
       ]);
-      if (tokenValid && step !== null && await consumeTotpStep(db, step, ipHash, nowMs)) {
+      if (tokenValid && step !== null && await consumeTotpStep(adminDb, step, ipHash, nowMs)) {
         return adminJson(await issueAdminSession(config, nowMs));
       }
-      await recordLoginFailure(db, ipHash, nowMs);
+      await recordLoginFailure(adminDb, ipHash, nowMs);
       throw new AdminError(401, AUTH_ERROR);
     }
     const session = await requireAdmin(request, env, nowMs);

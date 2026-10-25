@@ -43,20 +43,6 @@ CREATE TABLE IF NOT EXISTS post_image_cleanup_queue (
   created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS admin_actions (
-  id TEXT PRIMARY KEY,
-  action TEXT NOT NULL CHECK (action IN ('hide', 'unhide', 'delete', 'force_delete', 'login_success', 'login_failed')),
-  target_type TEXT NOT NULL,
-  target_id TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS admin_totp_state (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  last_step INTEGER NOT NULL
-);
-INSERT OR IGNORE INTO admin_totp_state (id, last_step) VALUES (1, 0);
-
 CREATE TABLE IF NOT EXISTS rate_limits (
   key TEXT PRIMARY KEY,
   count INTEGER NOT NULL,

@@ -1,4 +1,4 @@
-import { AdminError, requireAdmin, checkAdminOrigin, adminJson, adminErrorResponse, recordAdminAction } from './admin.js';
+import { AdminError, requireAdmin, checkAdminOrigin, adminJson, adminErrorResponse, recordAdminAction, updateAdminActionStatus } from './admin.js';
 import { PHOTO_FILENAME, deletePhoto } from './photos.js';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -101,13 +101,8 @@ async function detailPost(db, id) {
   return adminJson({ post: { ...postResult(row, true), comments: (comments.results || []).map(commentResult) } });
 }
 
-async function mutateAndAudit(db, statement, action, type, id) {
-  const audit = await recordAdminAction(db, action, type, id, { afterChange: true, statementOnly: true });
-  const results = await db.batch([statement, audit]);
-  return Number(results[0]?.meta?.changes) === 1;
-}
 
-async function setHidden(db, type, id, hidden, nowMs) {
+async function setHidden(db, adminDb, type, id, hidden, nowMs) {
   // Table identifiers come solely from this fixed allowlist, never request data.
   const table = type === 'post' ? 'posts' : 'post_comments';
   const timestamp = new Date(nowMs).toISOString();
@@ -116,11 +111,17 @@ async function setHidden(db, type, id, hidden, nowMs) {
         CASE WHEN hidden = ? THEN COALESCE(hidden_at, ?) ELSE ? END WHERE id = ?`)
       .bind(1, 1, timestamp, timestamp, id)
     : db.prepare(`UPDATE ${table} SET hidden = ?, hidden_at = ? WHERE id = ?`).bind(0, null, id);
-  if (!await mutateAndAudit(db, statement, hidden ? 'hide' : 'unhide', type, id)) throw missing(type);
+  const result = await statement.run();
+  if (Number(result.meta?.changes) !== 1) throw missing(type);
+  try { await recordAdminAction(adminDb, hidden ? 'hide' : 'unhide', type, id); }
+  catch {
+    const error = new Error('Administrator visibility audit failed after content update.');
+    console.error(error);
+  }
   return adminJson({ ok: true });
 }
 
-async function deleteItem(db, images, type, id, force, nowMs) {
+async function deleteItem(db, adminDb, images, type, id, force, nowMs) {
   const table = type === 'post' ? 'posts' : 'post_comments';
   const selection = type === 'post' ? 'id, photo, hidden, hidden_at' : 'id, hidden, hidden_at';
   const row = await db.prepare(`SELECT ${selection} FROM ${table} WHERE id = ? LIMIT ?`).bind(id, 1).first();
@@ -134,12 +135,31 @@ async function deleteItem(db, images, type, id, force, nowMs) {
   if (type === 'post') { conditions.push('photo = ?'); values.push(row.photo); }
   if (!force) { conditions.push('hidden = ? AND julianday(hidden_at) <= julianday(?)'); values.push(1, new Date(nowMs - WEEK_MS).toISOString()); }
   const statement = db.prepare(`DELETE FROM ${table} WHERE ${conditions.join(' AND ')}`).bind(...values);
-  if (!await mutateAndAudit(db, statement, force ? 'force_delete' : 'delete', type, id)) {
-    const current = await db.prepare(`SELECT id FROM ${table} WHERE id = ? LIMIT ?`).bind(id, 1).first();
-    if (!current) throw missing(type);
-    throw new AdminError(409, force ? '항목이 변경되었어요. 다시 시도해 주세요.' : WAIT_MESSAGE);
+  // ADMIN_DB commits the intent before any destructive write to DB.
+  // If this insert fails, execution never reaches DELETE or R2.
+  const auditId = await recordAdminAction(adminDb, force ? 'force_delete' : 'delete', type, id, 'pending');
+  try {
+    const result = await statement.run();
+    if (Number(result.meta?.changes) !== 1) {
+      const current = await db.prepare(`SELECT id FROM ${table} WHERE id = ? LIMIT ?`).bind(id, 1).first();
+      if (!current) throw missing(type);
+      throw new AdminError(409, force ? '항목이 변경되었어요. 다시 시도해 주세요.' : WAIT_MESSAGE);
+    }
+  } catch (error) {
+    try { await updateAdminActionStatus(adminDb, auditId, 'failed'); }
+    catch {
+      const error = new Error('Administrator deletion audit failure status could not be saved.');
+      console.error(error);
+    }
+    throw error;
   }
-  // The D1 transaction and comment cascade complete before the R2 call.
+  try { await updateAdminActionStatus(adminDb, auditId, 'ok'); }
+  catch {
+    // The content has already been deleted; retain pending for reconciliation.
+    const error = new Error('Administrator deletion audit completion status could not be saved.');
+    console.error(error);
+  }
+  // The content deletion and comment cascade complete before the R2 call.
   if (type === 'post') {
     try { await deletePhoto(images, row.photo); }
     catch {
@@ -166,7 +186,9 @@ async function adminPhoto(images, filename) {
 
 export async function handleModerationRequest(request, env) {
   try {
-    const { db } = await requireAdmin(request, env);
+    const { adminDb } = await requireAdmin(request, env);
+    const db = env.DB;
+    if (!db) throw new AdminError(503, '관리자 기능이 설정되지 않았어요.');
     checkAdminOrigin(request);
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '');
@@ -184,8 +206,8 @@ export async function handleModerationRequest(request, env) {
     const id = validateId(inputId);
     const type = resource === 'posts' ? 'post' : 'comment';
     if (!action && type === 'post' && request.method === 'GET') return await detailPost(db, id);
-    if (action && request.method === 'POST') return await setHidden(db, type, id, action === 'hide', nowMs);
-    if (!action && request.method === 'DELETE') return await deleteItem(db, env.IMAGES, type, id, url.searchParams.get('force') === '1', nowMs);
+    if (action && request.method === 'POST') return await setHidden(db, adminDb, type, id, action === 'hide', nowMs);
+    if (!action && request.method === 'DELETE') return await deleteItem(db, adminDb, env.IMAGES, type, id, url.searchParams.get('force') === '1', nowMs);
     return adminJson({ error: '지원하지 않는 요청이에요.' }, 405);
   } catch (error) {
     return adminErrorResponse(error);

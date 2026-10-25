@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { timingSafeEqual, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { memoryD1 } from './d1.mjs';
+import { memoryD1, memoryAdminD1 } from './d1.mjs';
 import { getAdminConfig, checkAdminOrigin, hashIp, verifyTotp, handleAdminRequest,
   issueAdminSession, verifyAdminSession, checkAdminRateLimit, recordLoginFailure,
   checkLoginLock, consumeTotpStep, verifyAccessJwt, recordAdminAction } from '../functions/_shared/admin.js';
@@ -19,8 +19,8 @@ Object.defineProperty(webcrypto.subtle, 'timingSafeEqual', {
   value: (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b))
 });
 
-function environment(db = memoryD1()) {
-  return { DB: db, ADMIN_TOKEN: TOKEN_FIXTURE, ADMIN_SESSION_SECRET: SESSION_FIXTURE, ADMIN_TOTP_SECRET: RFC_SECRET };
+function environment(adminDb = memoryAdminD1(), db = memoryD1()) {
+  return { DB: db, ADMIN_DB: adminDb, ADMIN_TOKEN: TOKEN_FIXTURE, ADMIN_SESSION_SECRET: SESSION_FIXTURE, ADMIN_TOTP_SECRET: RFC_SECRET };
 }
 function req(path = 'login', { token, otp, ip = '192.0.2.1', method, headers = {}, ...rest } = {}) {
   return new Request(`https://admin-test.invalid/api/admin/${path}`, {
@@ -30,7 +30,7 @@ function req(path = 'login', { token, otp, ip = '192.0.2.1', method, headers = {
       ...(otp !== undefined ? { 'X-Admin-OTP': otp } : {}), ...headers }, ...rest
   });
 }
-function closeAfter(t, env) { t.after(() => env.DB.sqlite.close()); return env; }
+function closeAfter(t, env) { t.after(() => { env.DB.sqlite.close(); env.ADMIN_DB.sqlite?.close(); }); return env; }
 function statusIs(status) { return error => error.status === status; }
 function count(db, action) {
   return db.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_actions WHERE action = ?').get(action).n;
@@ -104,8 +104,8 @@ test('all incorrect factor combinations perform two digests and three OTP HMACs 
     bodies.push(await response.text());
     assert.equal(digest.mock.callCount() - beforeDigests, 2);
     assert.equal(sign.mock.callCount() - beforeSigns, 4); // three OTPs plus IP hash
-    assert.equal(env.DB.sqlite.prepare('SELECT last_step FROM admin_totp_state').get().last_step, 0);
-    assert.equal(count(env.DB, 'login_failed'), 1);
+    assert.equal(env.ADMIN_DB.sqlite.prepare('SELECT last_step FROM admin_totp_state').get().last_step, 0);
+    assert.equal(count(env.ADMIN_DB, 'login_failed'), 1);
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
     assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
     assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
@@ -140,13 +140,13 @@ test('login, session, replay rejection, next-step login and audit privacy', asyn
   assert.equal(rawResponse.status, 401);
   const replay = await handleAdminRequest(req('login', { token: TOKEN_FIXTURE, otp: '081804' }), env);
   assert.equal(replay.status, 401);
-  assert.equal(count(env.DB, 'login_success'), 1);
+  assert.equal(count(env.ADMIN_DB, 'login_success'), 1);
   clock.mock.mockImplementation(() => NEXT);
   const next = await handleAdminRequest(req('login', { token: TOKEN_FIXTURE, otp: '050471' }), env);
   assert.equal(next.status, 200);
-  assert.equal(count(env.DB, 'login_success'), 2);
-  assertPrivate(env.DB.sqlite.prepare('SELECT * FROM admin_actions').all(), [session.token, '081804', '050471']);
-  const failures = env.DB.sqlite.prepare('SELECT count FROM rate_limits WHERE key = ?').get('admin:login:global:failures');
+  assert.equal(count(env.ADMIN_DB, 'login_success'), 2);
+  assertPrivate(env.ADMIN_DB.sqlite.prepare('SELECT * FROM admin_actions').all(), [session.token, '081804', '050471']);
+  const failures = env.ADMIN_DB.sqlite.prepare('SELECT count FROM admin_rate_limits WHERE key = ?').get('admin:login:global:failures');
   assert.equal(failures.count, 1); // only replay, successful logins do not count
   const unknown = await handleAdminRequest(req('future-path', { token: session.token }), env);
   assert.equal(unknown.status, 404);
@@ -163,9 +163,9 @@ test('five IP failures lock even correct credentials, do not extend lock or log 
   }
   const locked = await handleAdminRequest(req('login', { token: TOKEN_FIXTURE, otp: '081804' }), env);
   assert.equal(locked.status, 429);
-  assert.equal(count(env.DB, 'login_failed'), 5);
-  assert.equal(count(env.DB, 'login_success'), 0);
-  assert.equal(env.DB.sqlite.prepare('SELECT last_step FROM admin_totp_state').get().last_step, 0);
+  assert.equal(count(env.ADMIN_DB, 'login_failed'), 5);
+  assert.equal(count(env.ADMIN_DB, 'login_success'), 0);
+  assert.equal(env.ADMIN_DB.sqlite.prepare('SELECT last_step FROM admin_totp_state').get().last_step, 0);
   clock.mock.mockImplementation(() => NOW + 600000);
   const response = await handleAdminRequest(req('login'), env);
   assert.equal(response.status, 401);
@@ -174,34 +174,34 @@ test('five IP failures lock even correct credentials, do not extend lock or log 
 test('global failure 31 locks all IPs for 15 minutes; locked requests cannot log or consume steps', async t => {
   const env = closeAfter(t, environment());
   const clock = t.mock.method(Date, 'now', () => NOW);
-  for (let i = 0; i < 30; i++) await recordLoginFailure(env.DB, `test-hash-${i}`, NOW);
-  await checkLoginLock(env.DB, 'test-unseen-hash', NOW);
-  await assert.rejects(recordLoginFailure(env.DB, 'test-hash-31', NOW), statusIs(429));
-  await assert.rejects(checkLoginLock(env.DB, 'test-unseen-hash', NOW), statusIs(429));
-  const countBefore = count(env.DB, 'login_failed');
+  for (let i = 0; i < 30; i++) await recordLoginFailure(env.ADMIN_DB, `test-hash-${i}`, NOW);
+  await checkLoginLock(env.ADMIN_DB, 'test-unseen-hash', NOW);
+  await assert.rejects(recordLoginFailure(env.ADMIN_DB, 'test-hash-31', NOW), statusIs(429));
+  await assert.rejects(checkLoginLock(env.ADMIN_DB, 'test-unseen-hash', NOW), statusIs(429));
+  const countBefore = count(env.ADMIN_DB, 'login_failed');
   const response = await handleAdminRequest(req('login', { token: TOKEN_FIXTURE, otp: '081804' }), env);
   assert.equal(response.status, 429);
   assert.equal(response.headers.get('Retry-After'), '900');
-  await assert.rejects(recordLoginFailure(env.DB, 'test-new-hash', NOW), statusIs(429));
-  assert.equal(count(env.DB, 'login_failed'), countBefore);
-  assert.equal(await consumeTotpStep(env.DB, 37037036, 'test-new-hash', NOW), false);
+  await assert.rejects(recordLoginFailure(env.ADMIN_DB, 'test-new-hash', NOW), statusIs(429));
+  assert.equal(count(env.ADMIN_DB, 'login_failed'), countBefore);
+  assert.equal(await consumeTotpStep(env.ADMIN_DB, 37037036, 'test-new-hash', NOW), false);
   clock.mock.mockImplementation(() => NOW + 900000);
-  await checkLoginLock(env.DB, 'test-new-hash', Date.now());
+  await checkLoginLock(env.ADMIN_DB, 'test-new-hash', Date.now());
 });
 
 test('general admin limit is 300 per 10 minutes independently of login failures', async t => {
   const env = closeAfter(t, environment());
-  for (let i = 0; i < 300; i++) await checkAdminRateLimit(env.DB, 'test-hash', NOW);
-  await assert.rejects(checkAdminRateLimit(env.DB, 'test-hash', NOW), statusIs(429));
-  await checkAdminRateLimit(env.DB, 'test-hash', NOW + 600000);
-  await checkLoginLock(env.DB, 'test-hash', NOW);
+  for (let i = 0; i < 300; i++) await checkAdminRateLimit(env.ADMIN_DB, 'test-hash', NOW);
+  await assert.rejects(checkAdminRateLimit(env.ADMIN_DB, 'test-hash', NOW), statusIs(429));
+  await checkAdminRateLimit(env.ADMIN_DB, 'test-hash', NOW + 600000);
+  await checkLoginLock(env.ADMIN_DB, 'test-hash', NOW);
 });
 
 test('concurrent replay has exactly one winner and transactional audit', async t => {
   const env = closeAfter(t, environment());
-  const results = await Promise.all(Array.from({ length: 8 }, () => consumeTotpStep(env.DB, 37037036, 'test-hash', NOW)));
+  const results = await Promise.all(Array.from({ length: 8 }, () => consumeTotpStep(env.ADMIN_DB, 37037036, 'test-hash', NOW)));
   assert.equal(results.filter(Boolean).length, 1);
-  assert.equal(count(env.DB, 'login_success'), 1);
+  assert.equal(count(env.ADMIN_DB, 'login_success'), 1);
 });
 
 test('sessions reject expiry, future expiry, bad signature, malformed and oversized payloads', async t => {
@@ -248,8 +248,8 @@ test('IP HMAC is stable per secret, and audit helper restricts login target', as
   const a = await hashIp(req(), env), b = await hashIp(req(), env);
   assert.ok(a === b && !a.includes('192.0.2.1'));
   assert.ok(a !== await hashIp(req('login', { ip: '192.0.2.2' }), env));
-  await recordAdminAction(env.DB, 'login_failed', 'admin', 'admin');
-  await assert.rejects(recordAdminAction(env.DB, 'login_failed', 'admin', TOKEN_FIXTURE));
+  await recordAdminAction(env.ADMIN_DB, 'login_failed', 'admin', 'admin');
+  await assert.rejects(recordAdminAction(env.ADMIN_DB, 'login_failed', 'admin', TOKEN_FIXTURE));
 });
 
 test('Access verifies RS256 signature, claims, JWKS caching and key rotation', async t => {
@@ -295,7 +295,7 @@ test('Access verifies RS256 signature, claims, JWKS caching and key rotation', a
 });
 
 test('migration preserves local TEST rows, defaults and cascades; rollback removes only added schema', t => {
-  const env = closeAfter(t, environment(memoryD1(false)));
+  const env = closeAfter(t, environment(memoryAdminD1(), memoryD1(false)));
   const db = env.DB.sqlite;
   db.exec(`CREATE TABLE posts (id TEXT PRIMARY KEY, nickname TEXT, created_at TEXT);
     CREATE TABLE post_comments (id TEXT PRIMARY KEY, post_id TEXT REFERENCES posts(id) ON DELETE CASCADE, nickname TEXT);`);
@@ -312,7 +312,7 @@ test('migration preserves local TEST rows, defaults and cascades; rollback remov
     assert.equal(row.hidden, 0);
     assert.equal(row.hidden_at, null);
   }
-  assert.equal(db.prepare('SELECT last_step FROM admin_totp_state WHERE id = ?').get(1).last_step, 0);
+  assert.equal(env.ADMIN_DB.sqlite.prepare('SELECT last_step FROM admin_totp_state WHERE id = ?').get(1).last_step, 0);
   db.exec(rollback);
   assert.equal(JSON.stringify(db.prepare('SELECT * FROM posts').all()), before);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM post_comments').get().n, 1);
@@ -322,7 +322,32 @@ test('migration preserves local TEST rows, defaults and cascades; rollback remov
 
 test('an audit-write failure rolls back the replay-step update', async t => {
   const env = closeAfter(t, environment());
-  env.DB.sqlite.exec("CREATE TRIGGER test_audit_failure BEFORE INSERT ON admin_actions BEGIN SELECT RAISE(ABORT, 'test audit failure'); END");
-  await assert.rejects(consumeTotpStep(env.DB, 37037036, 'test-hash', NOW));
-  assert.equal(env.DB.sqlite.prepare('SELECT last_step FROM admin_totp_state').get().last_step, 0);
+  env.ADMIN_DB.sqlite.exec("CREATE TRIGGER test_audit_failure BEFORE INSERT ON admin_actions BEGIN SELECT RAISE(ABORT, 'test audit failure'); END");
+  await assert.rejects(consumeTotpStep(env.ADMIN_DB, 37037036, 'test-hash', NOW));
+  assert.equal(env.ADMIN_DB.sqlite.prepare('SELECT last_step FROM admin_totp_state').get().last_step, 0);
+});
+
+test('login and session use only ADMIN_DB and preserve unrelated public rate limits',async t=>{
+  t.mock.method(Date,'now',()=>NOW);
+  const env=closeAfter(t,environment());
+  env.DB.sqlite.prepare('INSERT INTO rate_limits (key,count,reset_at) VALUES (?,?,?)').run('public:test',2,NOW+600000);
+  const noContentQueries={...env,DB:{prepare(){throw new Error('Authentication touched content DB');}}};
+  const login=await handleAdminRequest(req('login',{token:TOKEN_FIXTURE,otp:'081804'}),noContentQueries);
+  assert.equal(login.status,200);
+  const session=await login.json();
+  assert.equal((await handleAdminRequest(req('session',{token:session.token}),noContentQueries)).status,200);
+  assert.equal(env.ADMIN_DB.sqlite.prepare('SELECT last_step FROM admin_totp_state WHERE id = ?').get(1).last_step,Math.floor(NOW/30000));
+  assert.equal(env.ADMIN_DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_actions').get().n,1);
+  assert.ok(env.ADMIN_DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_rate_limits').get().n>0);
+  assert.equal(env.DB.sqlite.prepare('SELECT count FROM rate_limits WHERE key = ?').get('public:test').count,2);
+});
+
+test('ADMIN_DB schema migration and rollback contain only the three security tables',t=>{
+  const db=memoryD1(false);t.after(()=>db.sqlite.close());
+  db.sqlite.exec(readFileSync(new URL('../cloudflare/admin/migrations/0001_admin_storage.sql',import.meta.url),'utf8'));
+  const names=db.sqlite.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all().map(r=>r.name);
+  assert.deepEqual(names,['admin_actions','admin_rate_limits','admin_totp_state']);
+  assert.equal(db.sqlite.prepare('SELECT last_step FROM admin_totp_state WHERE id = ?').get(1).last_step,0);
+  db.sqlite.exec(readFileSync(new URL('../cloudflare/admin/rollbacks/0001_admin_storage.sql',import.meta.url),'utf8'));
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE type = 'table'").get().n,0);
 });
