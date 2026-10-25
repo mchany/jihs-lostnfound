@@ -13,7 +13,7 @@ function oneMonthBefore(date) {
 }
 
 async function readPostColumns(db) {
-  const result = await db.prepare('PRAGMA table_info(posts)').all();
+  const result = await db.prepare('PRAGMA table_info(posts)').bind().all();
   return new Set((result.results || []).map(column => column.name));
 }
 
@@ -22,9 +22,11 @@ export async function ensureResolvedCleanupSchema(db) {
   if (!ready) {
     ready = (async () => {
       let columns = await readPostColumns(db);
+      // Never clean up against a pre-migration schema without moderation state.
+      if (!columns.has('hidden')) throw new Error('Resolved cleanup requires the hidden column.');
       if (!columns.has('resolved_at')) {
         try {
-          await db.prepare('ALTER TABLE posts ADD COLUMN resolved_at TEXT').run();
+          await db.prepare('ALTER TABLE posts ADD COLUMN resolved_at TEXT').bind().run();
         } catch (error) {
           columns = await readPostColumns(db);
           if (!columns.has('resolved_at')) throw error;
@@ -32,15 +34,15 @@ export async function ensureResolvedCleanupSchema(db) {
       }
 
       await db.prepare(
-        "UPDATE posts SET resolved_at = updated_at WHERE resolved = 1 AND resolved_at IS NULL"
-      ).run();
+        'UPDATE posts SET resolved_at = updated_at WHERE resolved = ? AND hidden = ? AND resolved_at IS NULL'
+      ).bind(1, 0).run();
       await db.prepare(`
         CREATE TABLE IF NOT EXISTS post_image_cleanup_queue (
           post_id TEXT PRIMARY KEY,
           object_key TEXT NOT NULL,
           created_at TEXT NOT NULL
         )
-      `).run();
+      `).bind().run();
     })().catch(error => {
       schemaPromises.delete(db);
       throw error;
@@ -56,7 +58,7 @@ export async function cleanupExpiredResolvedPosts(db, images, now = new Date()) 
   const candidates = await db.prepare(`
     SELECT id, COALESCE(photo, '') AS photo
     FROM posts
-    WHERE resolved = 1 AND resolved_at IS NOT NULL AND resolved_at <= ?
+    WHERE resolved = 1 AND hidden = 0 AND resolved_at IS NOT NULL AND resolved_at <= ?
     ORDER BY resolved_at ASC
     LIMIT ?
   `).bind(cutoff, MAX_POSTS_PER_RUN).all();
@@ -75,7 +77,8 @@ export async function cleanupExpiredResolvedPosts(db, images, now = new Date()) 
       objectKey = match[1];
     }
 
-    const eligible = `id = ? AND resolved = 1 AND resolved_at IS NOT NULL
+    // Recheck within the atomic batch: a moderator may hide a selected post.
+    const eligible = `id = ? AND resolved = 1 AND hidden = 0 AND resolved_at IS NOT NULL
       AND resolved_at <= ? AND COALESCE(photo, '') = ?`;
     const statements = [];
     if (objectKey) {
@@ -95,8 +98,9 @@ export async function cleanupExpiredResolvedPosts(db, images, now = new Date()) 
   }
 
   const queued = await db.prepare(`
-    SELECT post_id, object_key FROM post_image_cleanup_queue
-    ORDER BY created_at ASC LIMIT ?
+    SELECT q.post_id, q.object_key FROM post_image_cleanup_queue AS q
+    WHERE NOT EXISTS (SELECT 1 FROM posts AS p WHERE p.id = q.post_id)
+    ORDER BY q.created_at ASC LIMIT ?
   `).bind(MAX_IMAGES_PER_RUN).all();
 
   let imagesDeleted = 0;
