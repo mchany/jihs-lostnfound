@@ -47,7 +47,8 @@ Settings → Variables and Secrets에서 `PASSWORD_PEPPER`를 Secret으로 추�
 
 `workers/resolved-post-cleanup/`은 Cron Trigger로 정기 실행되는 별도 Worker입니다. '주인을 찾았어요'로 처리된 게시물 중 한 달이 지난 것을 찾아 D1에서 삭제하고, 연결된 R2 사진도 함께 지웁니다.
 
-- **대상**: `resolved = 1`이고 resolved_at이 한 달 전 이하인 게시물(달력 기준). hidden 조건이 없어 숨김 항목도 후보가 돼요. 관리자 API의 7일 보호 규칙은 이 기존 Worker에는 적용되지 않아요.
+- **대상**: `resolved = 1`, `hidden = 0`이고 resolved_at이 한 달 전 이하인 게시물(달력 기준). 숨김 글은 기간과 관계없이 제외하고 관리자 도구에서만 영구 삭제해요. 복구하면 기존 resolved_at 기준으로 다음 정리 대상이 될 수 있어요.
+- **충돌 방지**: 후보 선택과 실제 삭제 배치에서 모두 공개 상태를 검사해요. 선택 후 숨겨진 글의 본문·댓글은 삭제하지 않고, 사진 정리 큐도 게시물 행이 없을 때만 처리해요. 숨김 컬럼이 없는 DB에서는 정리를 중단해요.
 - **삭제 범위**: D1 게시물 행, 댓글(`ON DELETE CASCADE`), R2 사진
 - **바인딩**: Pages 프로젝트와 같은 D1(`DB`)과 R2(`IMAGES`) 사용
 
@@ -55,8 +56,8 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 
 ## 코드 구성
 
-- `public/admin.html`, `public/js/admin.js`, `public/css/admin.css`: 관리자 UI
-- `public/_headers`: `/admin*`의 CSP·보안 헤더
+- `public/staff728419.html`, `public/js/admin.js`, `public/css/admin.css`: 관리자 UI
+- `public/_headers`: `/staff728419*`의 CSP·보안 헤더
 - `public/_routes.json`, `public/404.html`: Functions 실행 범위와 없는 정적 경로의 404
 - `functions/_shared/admin.js`: TOTP·세션·Access·제한·감사 헬퍼
 - `functions/_shared/admin-moderation.js`, `functions/api/admin/`: 관리자 API와 사진 조회
@@ -68,6 +69,7 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 - `docs/admin-stage1.md`, `docs/admin-stage2.md`, `docs/admin-stage3.md`: 단계별 작업·검증 기록
 - `docs/admin-stage4.md`: 관리자 저장소 분리, 원격 적용 결과와 남은 검증
 - `docs/admin-stage5.md`: 로컬 검증 예외, Preview 읽기 전용 검증과 수정된 릴리스 게이트
+- `docs/admin-path-cron.md`: 관리자 주소 변경과 숨김 게시물의 Cron 보호·배포 절차
 - `public/`: 공개 HTML·CSS·이미지·폰트와 브라우저 JS (기존 공개 URL 유지)
 - `public/js/`: 브라우저 UI와 API 호출 모듈
 - `server/`: 로컬 Node 서버의 저장, 입력 검증, 비밀번호 모듈
@@ -127,7 +129,7 @@ Cloudflare Pages 배포에는 아래 바인딩과 환경 변수가 필요합니�
 
 ## 관리자 도구
 
-사이트 내비게이션이나 sitemap에는 관리자 링크를 두지 않아요. 설정과 배포를 마친 뒤 서비스의 /admin, /admin.html 또는 /admin/로 직접 접속해 주세요. 페이지에는 noindex와 엄격한 CSP를 적용하지만, 주소를 숨기거나 검색을 막는 것만으로 인증을 대신할 수는 없어요.
+사이트 내비게이션이나 sitemap에는 관리자 링크를 두지 않아요. 설정과 배포를 마친 뒤 서비스의 `/staff728419`로 직접 접속해 주세요(`/staff728419.html`, `/staff728419/`도 같은 페이지예요). 이전 `/admin`, `/admin.html`, `/admin/`는 404이며 새 주소로 리다이렉트하지 않아요. 페이지에는 noindex와 엄격한 CSP를 적용하지만, 주소 변경은 2요소 인증을 대신하지 않아요. API 주소 `/api/admin/*`는 유지돼요.
 
 ### 1. 시크릿 준비
 
@@ -233,5 +235,5 @@ D1의 원자적 TOTP step 소비, IP/전역 잠금, 감사 저장을 JSON 저장
 - 휴대폰 시간은 자동 설정으로 두고 인증 코드는 누구에게도 공유하지 마세요. 로그인이 실패하면 **다음 코드가 나올 때까지 기다렸다가** 입력해 주세요.
 - 학교 공용 IP에서는 다른 사람의 실패 때문에 최대 10분 동안 로그인 잠금이 걸릴 수 있어요. 이때 모바일 데이터로 접속할 수 있어요. 전역 실패 잠금(시간당 30회 초과 시 15분)이나 일반 요청 제한은 IP 변경만으로 해결되지 않을 수 있으니 안내에 따라 기다려 주세요.
 - Cloudflare와 GitHub 계정에 2단계 인증을 켜고 관리자 토큰은 운영자 본인만 보관해 주세요. Cloudflare 계정은 키를 다시 등록하는 복구 수단이자 최상위 신뢰 지점이에요.
-- Cloudflare Access를 추가하려면 Zero Trust에서 해당 서비스 호스트의 /admin*와 /api/admin/*를 보호하는 애플리케이션·허용 정책을 설정하고, Pages에 ACCESS_TEAM_DOMAIN과 ACCESS_AUD를 **둘 다** 변수로 등록해요. 실제 값은 저장소에 넣지 않아요. API는 Access JWT의 서명·issuer·audience·만료를 검사해요. pages.dev와 Preview 주소에서는 Access 동작이 확인되어야 하며, 경로 보호가 되는지와 다른 호스트로 우회되지 않는지 실제 배포 후 점검해 주세요. [Pages Access 안내](https://developers.cloudflare.com/pages/platform/known-issues/#enable-access-on-your-pagesdev-domain)를 함께 확인해 주세요.
+- Cloudflare Access를 추가하려면 Zero Trust에서 해당 서비스 호스트의 `/staff728419*`와 `/api/admin/*`를 보호하는 애플리케이션·허용 정책을 설정하고, Pages에 ACCESS_TEAM_DOMAIN과 ACCESS_AUD를 **둘 다** 변수로 등록해요. 기존 `/admin*` 정책을 사용했다면 페이지 보호 경로도 새 주소로 바꿔야 해요. 실제 값은 저장소에 넣지 않아요. API는 Access JWT의 서명·issuer·audience·만료를 검사해요. pages.dev와 Preview 주소에서는 Access 동작이 확인되어야 하며, 경로 보호가 되는지와 다른 호스트로 우회되지 않는지 실제 배포 후 점검해 주세요. [Pages Access 안내](https://developers.cloudflare.com/pages/platform/known-issues/#enable-access-on-your-pagesdev-domain)를 함께 확인해 주세요.
 - 공개 사진의 기존 1년 캐시 정책은 유지돼 있어, 이미 저장된 사진은 숨김 후에도 표시될 수 있어요. R2 삭제 실패 시 고아 사진이 남을 수도 있어요. 또한 기존 해결 게시물 정리 Worker는 숨김을 검사하지 않아 관리자 7일 보호와 별도로 정리할 수 있어요. 이 단계에서 서버 API나 캐시·Worker 정책을 변경하지 않았어요.
