@@ -280,10 +280,15 @@ function actionValues(action, targetType, targetId, nowMs) {
   return [crypto.randomUUID(), action, targetType, targetId, new Date(nowMs).toISOString()];
 }
 
-export async function recordAdminAction(db, action, targetType, targetId) {
-  await db.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at)
-    VALUES (?, ?, ?, ?, ?)`)
-    .bind(...actionValues(action, targetType, targetId, Date.now())).run();
+export async function recordAdminAction(db, action, targetType, targetId, options = {}) {
+  const values = actionValues(action, targetType, targetId, Date.now());
+  const statement = options.afterChange
+    ? db.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at)
+        SELECT ?, ?, ?, ?, ? WHERE changes() = ?`).bind(...values, 1)
+    : db.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at)
+        VALUES (?, ?, ?, ?, ?)`).bind(...values);
+  // Defer only to place this statement immediately after a mutation in a D1 batch.
+  return options.statementOnly ? statement : statement.run();
 }
 
 // Recheck locks inside each transactional batch: concurrent requests cannot extend
@@ -368,11 +373,14 @@ export async function handleAdminRequest(request, env) {
     }
     return adminJson({ error: '요청한 경로를 찾을 수 없어요.' }, 404);
   } catch (error) {
-    // Never log library/DB exception messages, causes, requests or headers: they
-    // may contain attacker-controlled credentials. Log a safe Error only.
-    if (!(error instanceof AdminError)) error = new AdminError(500, '서버에서 처리 중 문제가 생겼어요.');
-    if (error.status >= 500) console.error(error);
-    return adminJson({ error: error.message }, error.status,
-      error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {});
+    return adminErrorResponse(error);
   }
+}
+
+export function adminErrorResponse(error) {
+  // Never log raw library/DB errors, causes, requests or credentials.
+  if (!(error instanceof AdminError)) error = new AdminError(500, '서버에서 처리 중 문제가 생겼어요.');
+  if (error.status >= 500) console.error(error);
+  return adminJson({ error: error.message }, error.status,
+    error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {});
 }

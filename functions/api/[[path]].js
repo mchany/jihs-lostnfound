@@ -1,3 +1,4 @@
+import { deletePhoto } from '../_shared/photos.js';
 import { validateComment, validateCommentCredentials, validatePost } from '../../server/validation.js';
 import { hashPassword, verifyPassword } from '../_shared/security.js';
 import { ensureResolvedCleanupSchema } from '../_shared/resolved-cleanup.js';
@@ -147,20 +148,21 @@ async function ensureCommentSchema(db) {
 async function listPosts(db) {
   const result = await db.prepare(`
     SELECT p.*, COUNT(c.id) AS comment_count
-    FROM posts p LEFT JOIN post_comments c ON c.post_id = p.id
+    FROM posts p LEFT JOIN post_comments c ON c.post_id = p.id AND c.hidden = 0
+    WHERE p.hidden = 0
     GROUP BY p.id ORDER BY p.created_at DESC
-  `).all();
+  `).bind().all();
   return (result.results || []).map(toPublicPost);
 }
 
 async function getPost(db, id) {
   const row = await db.prepare(`
     SELECT p.*, COUNT(c.id) AS comment_count
-    FROM posts p LEFT JOIN post_comments c ON c.post_id = p.id
-    WHERE p.id = ? GROUP BY p.id LIMIT 1
+    FROM posts p LEFT JOIN post_comments c ON c.post_id = p.id AND c.hidden = 0
+    WHERE p.id = ? AND p.hidden = 0 GROUP BY p.id LIMIT 1
   `).bind(id).first();
   if (!row) return null;
-  const result = await db.prepare('SELECT id, nickname, content, created_at FROM post_comments WHERE post_id = ? ORDER BY created_at ASC').bind(id).all();
+  const result = await db.prepare('SELECT id, nickname, content, created_at FROM post_comments WHERE post_id = ? AND hidden = 0 ORDER BY created_at ASC').bind(id).all();
   const comments = (result.results || []).map(comment => ({ id: comment.id, nickname: comment.nickname, content: comment.content, createdAt: comment.created_at }));
   return toPost(row, comments);
 }
@@ -180,11 +182,6 @@ async function storePhoto(bucket, dataUrl) {
   const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
   await bucket.put(filename, bytes, { httpMetadata: { contentType: mimeType } });
   return `/uploads/${filename}`;
-}
-
-async function deletePhoto(bucket, photo) {
-  const match = /^\/uploads\/([a-f\d-]+\.(?:jpg|png|webp|gif))$/i.exec(photo || '');
-  if (match) await bucket.delete(match[1]);
 }
 
 async function handle(request, env) {
@@ -271,7 +268,7 @@ async function handle(request, env) {
     const created = { id: crypto.randomUUID(), ...input, ...passwordFields, createdAt: new Date().toISOString() };
     await env.DB.prepare('INSERT INTO post_comments (id, post_id, nickname, content, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(created.id, id, created.nickname, created.content, passwordFields.passwordSalt, passwordFields.passwordHash, created.createdAt).run();
-    const result = await env.DB.prepare('SELECT id, nickname, content, created_at FROM post_comments WHERE post_id = ? ORDER BY created_at ASC').bind(id).all();
+    const result = await env.DB.prepare('SELECT id, nickname, content, created_at FROM post_comments WHERE post_id = ? AND hidden = 0 ORDER BY created_at ASC').bind(id).all();
     const comments = (result.results || []).map(item => ({ id: item.id, nickname: item.nickname, content: item.content, createdAt: item.created_at }));
     return json({ comments }, 201);
   }
@@ -280,7 +277,7 @@ async function handle(request, env) {
 
     const body = await readBody(request);
     const credentials = validateCommentCredentials(body);
-    const row = await env.DB.prepare('SELECT id, nickname, password_salt, password_hash FROM post_comments WHERE id = ? AND post_id = ? LIMIT 1').bind(commentId, id).first();
+    const row = await env.DB.prepare('SELECT id, nickname, password_salt, password_hash FROM post_comments WHERE id = ? AND post_id = ? AND hidden = 0 LIMIT 1').bind(commentId, id).first();
     if (!row) return json({ error: '댓글을 찾을 수 없어요.' }, 404);
     const passwordValid = await verifyPassword(credentials.password, { passwordSalt: row.password_salt, passwordHash: row.password_hash }, env.PASSWORD_PEPPER);
     if (!passwordValid || credentials.nickname !== row.nickname) return json({ error: '닉네임 또는 비밀번호가 맞지 않아요.' }, 403);
@@ -292,7 +289,7 @@ async function handle(request, env) {
       await env.DB.prepare('DELETE FROM post_comments WHERE id = ? AND post_id = ?')
         .bind(commentId, id).run();
     }
-    const result = await env.DB.prepare('SELECT id, nickname, content, created_at FROM post_comments WHERE post_id = ? ORDER BY created_at ASC').bind(id).all();
+    const result = await env.DB.prepare('SELECT id, nickname, content, created_at FROM post_comments WHERE post_id = ? AND hidden = 0 ORDER BY created_at ASC').bind(id).all();
     const comments = (result.results || []).map(item => ({ id: item.id, nickname: item.nickname, content: item.content, createdAt: item.created_at }));
     return json({ comments });
   }
@@ -333,5 +330,12 @@ async function handle(request, env) {
 
 export async function onRequest(context) {
   try { return await handle(context.request, context.env); }
-  catch (error) { return errorResponse(error); }
+  catch (error) {
+    if ((Number(error.status) || 500) >= 500) {
+      // Log no request data or raw database errors.
+      const error = new Error('Public API processing failed.');
+      console.error(error);
+    }
+    return errorResponse(error);
+  }
 }
