@@ -212,7 +212,7 @@ npx wrangler d1 execute DB --env production --remote --file cloudflare/migration
 
 계정 등록 기능을 기존 ADMIN_DB에 추가할 때는 `cloudflare/admin/migrations/0002_admin_accounts.sql`도 **코드 배포보다 먼저**, SQL 전문·롤백 검토와 승인 후 한 번 적용해요. 기존 OTP singleton·감사·제한 행은 유지하고 계정·등록 권한·추가 관리자 OTP 상태 테이블 및 감사 식별 컬럼만 추가해요. 기존 DB에 최신 schema.sql을 재실행하는 것으로 마이그레이션을 대신하지 마세요. 자세한 적용 순서는 `docs/admin-accounts.md`에 있어요.
 
-관리자 DB의 세 테이블과 `admin_totp_state` 초기 행 `(1, 0)`, 기존 DB의 게시물·댓글 행 수 유지와 `hidden` 기본값 0을 확인해요. 기존 DB에 이미 관리자 테이블이 있는 설치라면 이 절차를 그대로 실행하지 말고 데이터 이관을 먼저 검토해 주세요. 기존 TOTP step은 큰 값을 유지하고, 기존 감사 기록은 `status = 'ok'`로 이관하며 로그인 제한 기록은 옮기지 않아요. 원본 관리자 테이블은 새 코드의 운영 검증 이후 별도 지시가 있을 때까지 보존해요. 이 저장소의 2026-10-25 점검은 관리자 테이블이 없는 케이스 B였어요.
+신규 설치의 0001 적용 직후에는 관리자 DB의 세 테이블과 `admin_totp_state` 초기 행 `(1, 0)`을 확인해요. 0002 적용 후에는 관리자 테이블이 여섯 개예요. 기존 설치의 OTP step은 초기화하지 않고, 기존 감사·제한 행과 공개 DB의 게시물·댓글 행 수도 유지해야 해요. 기존 공개 DB에 관리자 테이블이 남아 있는 설치라면 이 절차를 그대로 실행하지 말고 데이터 이관을 먼저 검토해 주세요.
 
 Pages 환경별 설정은 [공식 문서](https://developers.cloudflare.com/pages/functions/wrangler-configuration/#production-and-preview-deployments)를 따라요. Production의 D1 목록을 재정의할 때 `DB`와 `ADMIN_DB`를 함께 적고, 다른 비상속 설정인 `IMAGES` 등도 빠짐없이 유지해요. 최상위·Preview에는 `ADMIN_DB`를 넣지 않으며 관리자 시크릿은 파일에 쓰지 않아요. 2026-10-25 사용자 승인으로 새 DB를 생성하고 실제 ID를 루트 설정의 Production 바인딩에 반영했으며, 두 원격 마이그레이션도 적용했어요. **해당 운영 DB에 위 0001 파일을 다시 적용하지 마세요.** Wrangler CLI에 로그인 정보가 없어 연결된 Cloudflare 확장의 원격 D1 API로 파일 전문을 실행했어요. 마이그레이션 이력 테이블을 별도로 만들지 않았으므로 향후 `migrations apply` 사용 전 실제 스키마와 적용 기록을 먼저 대조해요. 코드 푸시·배포는 아직 하지 않았어요. 사용자 게시물은 테스트에 쓰지 않아요. Preview가 운영 DB/R2와 공유될 수 있음도 고려해 주세요.
 
@@ -264,10 +264,10 @@ D1의 원자적 TOTP step 소비, IP/전역 잠금, 감사 저장을 JSON 저장
 
 ## 보안 운영
 
-- 서버에 세션을 저장하지 않아 발급된 세션 토큰을 개별 폐기할 수 없어요. 유출이 의심되면 ADMIN_SESSION_SECRET과 ADMIN_TOKEN을 사용자가 각각 교체하고 재배포해 주세요. 이전 세션은 새 서명 키로 검증되지 않아요. 같은 키로 만든 기존 IP 제한 버킷도 새 키와 연결되지 않아요.
-- **TOTP 복구:** 인증 앱 기기를 잃었고 백업도 없으면 Cloudflare 계정에 접근 가능한 운영자가 설정 스크립트를 직접 실행해 새 키를 만든 뒤 ADMIN_TOTP_SECRET을 교체하고 재배포해요. 기존 admin_totp_state는 그대로 두어도 돼요. 직전에 미래 step의 코드를 사용했다면 다음 step까지 잠시 기다려야 할 수 있어요.
+- 서버에 세션을 저장하지 않아 특정 세션 하나만 폐기할 수 없어요. 등록 계정의 enabled·auth_version으로 계정 전체를 차단할 수 있지만 관리 UI는 아직 없으므로 원격 변경에는 별도 절차·승인이 필요해요. 전체 세션 유출이 의심되면 ADMIN_SESSION_SECRET과 ADMIN_TOKEN을 사용자가 각각 교체하고 재배포해 주세요. 이전 세션은 새 서명 키로 검증되지 않아요. 같은 키로 만든 기존 IP 제한 버킷도 새 키와 연결되지 않아요. ADMIN_PASSWORD_PEPPER는 이 절차에서 함께 교체하지 않아요.
+- **TOTP 복구:** 인증 앱 기기를 잃었고 백업도 없으면 Cloudflare 계정에 접근 가능한 운영자가 설정 스크립트를 직접 실행해 새 키를 만든 뒤 해당 관리자의 TOTP Secret을 교체하고 재배포해요. 기존 관리자는 ADMIN_TOTP_SECRET, 추가 관리자는 발급 ID에 해당하는 접미사 이름을 사용해요. 기존 OTP 상태는 초기화하지 않아요. 직전에 미래 step의 코드를 사용했다면 다음 step까지 잠시 기다려야 할 수 있어요. 비밀번호 분실·pepper 교체에는 별도 비밀번호 복구 절차가 필요하며 자동 재설정 UI는 없어요.
 - 휴대폰 시간은 자동 설정으로 두고 인증 코드는 누구에게도 공유하지 마세요. 로그인이 실패하면 **다음 코드가 나올 때까지 기다렸다가** 입력해 주세요.
 - 학교 공용 IP에서는 다른 사람의 실패 때문에 최대 10분 동안 로그인 잠금이 걸릴 수 있어요. 이때 모바일 데이터로 접속할 수 있어요. 전역 실패 잠금(시간당 30회 초과 시 15분)이나 일반 요청 제한은 IP 변경만으로 해결되지 않을 수 있으니 안내에 따라 기다려 주세요.
 - Cloudflare와 GitHub 계정에 2단계 인증을 켜고 관리자 토큰은 운영자 본인만 보관해 주세요. Cloudflare 계정은 키를 다시 등록하는 복구 수단이자 최상위 신뢰 지점이에요.
 - Cloudflare Access를 추가하려면 Zero Trust에서 해당 서비스 호스트의 `/staff728419*`와 `/api/admin/*`를 보호하는 애플리케이션·허용 정책을 설정하고, Pages에 ACCESS_TEAM_DOMAIN과 ACCESS_AUD를 **둘 다** 변수로 등록해요. 기존 `/admin*` 정책을 사용했다면 페이지 보호 경로도 새 주소로 바꿔야 해요. 실제 값은 저장소에 넣지 않아요. API는 Access JWT의 서명·issuer·audience·만료를 검사해요. pages.dev와 Preview 주소에서는 Access 동작이 확인되어야 하며, 경로 보호가 되는지와 다른 호스트로 우회되지 않는지 실제 배포 후 점검해 주세요. [Pages Access 안내](https://developers.cloudflare.com/pages/platform/known-issues/#enable-access-on-your-pagesdev-domain)를 함께 확인해 주세요.
-- 공개 사진의 기존 1년 캐시 정책은 유지돼 있어, 이미 저장된 사진은 숨김 후에도 표시될 수 있어요. R2 삭제 실패 시 고아 사진이 남을 수도 있어요. 또한 기존 해결 게시물 정리 Worker는 숨김을 검사하지 않아 관리자 7일 보호와 별도로 정리할 수 있어요. 이 단계에서 서버 API나 캐시·Worker 정책을 변경하지 않았어요.
+- 공개 사진의 기존 1년 캐시 정책은 유지돼 있어, 이미 저장된 사진은 숨김 후에도 표시될 수 있어요. R2 삭제 실패 시 고아 사진이 남을 수도 있어요. 해결 게시물 정리 Worker에는 앞선 별도 작업으로 hidden 검사가 반영돼 있어 숨김 항목을 건너뛰어요. 이번 계정 기능에서는 공개 API·사진 캐시·Worker를 변경하지 않았어요.
