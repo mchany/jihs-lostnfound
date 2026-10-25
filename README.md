@@ -210,7 +210,7 @@ npx wrangler d1 execute DB --env production --remote --file cloudflare/migration
 
 이미 적용되었으면 다시 실행하지 않아요. 기존 운영 DB에 신규 설치용 schema.sql을 대신 실행하지 마세요. 신규 설치 시 게시물 DB에는 `cloudflare/schema.sql`, 관리자 DB에는 `cloudflare/admin/schema.sql`을 사용하고 같은 DB에 0001을 중복 적용하지 않아요. 롤백 파일은 각각 `cloudflare/rollbacks/0001_admin_security.sql`, `cloudflare/admin/rollbacks/0001_admin_storage.sql`이며 별도 승인 후에만 사용해요. 게시물 롤백은 공용 `rate_limits`를 보존해요.
 
-계정 등록 기능을 기존 ADMIN_DB에 추가할 때는 `cloudflare/admin/migrations/0002_admin_accounts.sql`도 **코드 배포보다 먼저**, SQL 전문·롤백 검토와 승인 후 한 번 적용해요. 기존 OTP singleton·감사·제한 행은 유지하고 계정·등록 권한·추가 관리자 OTP 상태 테이블 및 감사 식별 컬럼만 추가해요. 기존 DB에 최신 schema.sql을 재실행하는 것으로 마이그레이션을 대신하지 마세요. 자세한 적용 순서는 `docs/admin-accounts.md`에 있어요.
+계정 등록 기능을 기존 ADMIN_DB에 추가할 때는 `cloudflare/admin/migrations/0002_admin_accounts.sql`도 **코드 배포보다 먼저**, SQL 전문·롤백 검토와 승인 후 한 번 적용해요. 기존 OTP singleton·감사·제한 행은 유지하고 계정·등록 권한·추가 관리자 OTP 상태 테이블 및 감사 식별 컬럼만 추가해요. 기존 DB에 최신 schema.sql을 재실행하는 것으로 마이그레이션을 대신하지 마세요. 이 프로젝트의 운영 ADMIN_DB에는 2026-10-25 사용자 승인 후 0002를 적용했으므로 **다시 실행하지 않아요.** 계정 코드의 Production 반영은 별도 PR 머지·배포 단계예요. 자세한 적용 순서는 `docs/admin-accounts.md`에 있어요.
 
 신규 설치의 0001 적용 직후에는 관리자 DB의 세 테이블과 `admin_totp_state` 초기 행 `(1, 0)`을 확인해요. 0002 적용 후에는 관리자 테이블이 여섯 개예요. 기존 설치의 OTP step은 초기화하지 않고, 기존 감사·제한 행과 공개 DB의 게시물·댓글 행 수도 유지해야 해요. 기존 공개 DB에 관리자 테이블이 남아 있는 설치라면 이 절차를 그대로 실행하지 말고 데이터 이관을 먼저 검토해 주세요.
 

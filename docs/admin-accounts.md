@@ -45,7 +45,7 @@ Cloudflare workerd의 현행 생산 환경 반복 횟수 제한은 [공식 소�
 
 ## ADMIN_DB 마이그레이션
 
-신규 설치용 schema.sql과 기존 DB에 적용할 migration을 구분해요. 현재 기존 운영 ADMIN_DB에는 0001만 적용돼 있어요. 최신 schema.sql을 재실행하는 것으로 ALTER를 대신하지 않아요.
+신규 설치용 schema.sql과 기존 DB에 적용할 migration을 구분해요. 0001까지 적용된 기존 ADMIN_DB에 0002를 한 번 추가하는 절차예요. 최신 schema.sql을 재실행하는 것으로 ALTER를 대신하지 않아요. 이 프로젝트의 운영 ADMIN_DB에는 2026-10-25 사용자 승인 후 0002를 적용했으며, 기존 감사·OTP step·제한 상태와 공개 게시물·댓글 행 수를 보존한 것을 확인했어요. **해당 운영 DB에는 0002를 다시 실행하지 않아요.** 계정 코드의 Production 반영은 별도 PR 머지·배포 단계예요.
 
 파일: `cloudflare/admin/migrations/0002_admin_accounts.sql`.
 
