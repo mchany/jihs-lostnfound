@@ -1,4 +1,4 @@
-/admin*
+/staff728419*
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
   X-Frame-Options: DENY
   Referrer-Policy: no-referrer

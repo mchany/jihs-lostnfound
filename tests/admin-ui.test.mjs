@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-const html=fs.readFileSync(new URL('../public/admin.html',import.meta.url),'utf8');
+const html=fs.readFileSync(new URL('../public/staff728419.html',import.meta.url),'utf8');
 const js=fs.readFileSync(new URL('../public/js/admin.js',import.meta.url),'utf8');
 
 test('admin markup follows CSP and uses password/numeric OTP fields without credential value attributes',()=>{
@@ -17,7 +17,7 @@ test('admin markup follows CSP and uses password/numeric OTP fields without cred
 
 test('all requested security headers are attached to the admin wildcard without weakening CSP',()=>{
  const text=fs.readFileSync(new URL('../public/_headers',import.meta.url),'utf8');
- assert.equal(text.split(/\r?\n/)[0],'/admin*');
+ assert.equal(text.split(/\r?\n/)[0],'/staff728419*');
  for(const directive of ["default-src 'self'","script-src 'self'","style-src 'self'","img-src 'self' blob:","connect-src 'self'","frame-ancestors 'none'","base-uri 'none'","form-action 'none'"]){assert.ok(text.includes(directive));}
  for(const header of ['X-Frame-Options: DENY','Referrer-Policy: no-referrer','X-Content-Type-Options: nosniff','Cache-Control: no-store','X-Robots-Tag: noindex'])assert.ok(text.includes(header));
  assert.ok(!text.includes('unsafe-inline')&&!text.includes('unsafe-eval'));
@@ -26,7 +26,7 @@ test('all requested security headers are attached to the admin wildcard without 
 test('public navigation and page sources contain no administrator link',()=>{
  for(const path of ['index.html','detail.html','js/app.js','js/board.js']){
   const source=fs.readFileSync(new URL('../public/'+path,import.meta.url),'utf8');
-  assert.ok(!/href=["'][^"']*\/admin/.test(source));
+  assert.ok(!/href=["'][^"']*\/(?:admin|staff728419)/.test(source));
  }
 });
 
