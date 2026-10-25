@@ -67,6 +67,7 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 - `tests/`: 로컬 SQLite API 회귀·보안 검증
 - `docs/admin-stage1.md`, `docs/admin-stage2.md`, `docs/admin-stage3.md`: 단계별 작업·검증 기록
 - `docs/admin-stage4.md`: 관리자 저장소 분리, 원격 적용 결과와 남은 검증
+- `docs/admin-stage5.md`: 로컬 검증 예외, Preview 읽기 전용 검증과 수정된 릴리스 게이트
 - `public/`: 공개 HTML·CSS·이미지·폰트와 브라우저 JS (기존 공개 URL 유지)
 - `public/js/`: 브라우저 UI와 API 호출 모듈
 - `server/`: 로컬 Node 서버의 저장, 입력 검증, 비밀번호 모듈
