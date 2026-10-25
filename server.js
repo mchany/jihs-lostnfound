@@ -95,9 +95,9 @@ function serveStatic(res, pathname) {
   try { decoded = decodeURIComponent(pathname); }
   catch { res.writeHead(400).end(); return; }
 
-  const adminPage = ['/admin', '/admin.html', '/admin/'].includes(decoded);
-  const relative = adminPage ? 'admin.html' : decoded === '/' ? 'index.html' : decoded.slice(1);
-  const isPublicFile = new Set(['admin.html', 'css/admin.css', 'index.html', 'detail.html', 'styles.css', 'tokens.css', 'base.css', 'components.css', 'detail.css', 'theme.css', 'school-emblem.png', 'school-emblem-dark.png']).has(relative);
+  const adminPage = ['/staff728419', '/staff728419.html', '/staff728419/'].includes(decoded);
+  const relative = adminPage ? 'staff728419.html' : decoded === '/' ? 'index.html' : decoded.slice(1);
+  const isPublicFile = new Set(['staff728419.html', 'css/admin.css', 'index.html', 'detail.html', 'styles.css', 'tokens.css', 'base.css', 'components.css', 'detail.css', 'theme.css', 'school-emblem.png', 'school-emblem-dark.png']).has(relative);
   const isFont = /^fonts\/[A-Za-z0-9-]+\.woff2$/i.test(relative);
   const isScript = /^js\/[a-z\d-]+\.js$/i.test(relative);
   const isUpload = /^uploads\/[a-f\d-]+\.(?:jpg|png|webp|gif)$/i.test(relative);
@@ -115,7 +115,7 @@ function serveStatic(res, pathname) {
     '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.woff2': 'font/woff2'
   };
   const adminHeaders = {};
-  if (decoded.startsWith('/admin')) {
+  if (adminPage) {
     const headerLines = fs.readFileSync(path.join(PUBLIC_ROOT, '_headers'), 'utf8').split(/\r?\n/);
     for (const line of headerLines) {
       const match = /^  ([^:]+): (.+)$/.exec(line);
