@@ -60,6 +60,7 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 - `public/_headers`: `/staff728419*`의 CSP·보안 헤더
 - `public/_routes.json`, `public/404.html`: Functions 실행 범위와 없는 정적 경로의 404
 - `functions/_shared/admin.js`: TOTP·세션·Access·제한·감사 헬퍼
+- `functions/_shared/admin-accounts.js`, `functions/_shared/admin-password.js`: 토큰 등록·관리자별 ID 로그인·비밀번호 검증
 - `functions/_shared/admin-moderation.js`, `functions/api/admin/`: 관리자 API와 사진 조회
 - `functions/admin.js`, `functions/admin.html.js`, `functions/admin/`, `functions/_shared/retired-admin.js`: 이전 관리자 페이지의 캐시 없는 404 응답
 - `functions/_shared/photos.js`: 사진 삭제 공용 헬퍼
@@ -72,7 +73,8 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 - `docs/admin-stage4.md`: 관리자 저장소 분리, 원격 적용 결과와 남은 검증
 - `docs/admin-stage5.md`: 로컬 검증 예외, Preview 읽기 전용 검증과 수정된 릴리스 게이트
 - `docs/admin-path-cron.md`: 관리자 주소 변경과 숨김 게시물의 Cron 보호·배포 절차
-- `docs/admin-credential-preparation.md`: 추가 관리자 자격 증명 준비, 기존 관리자 보존과 아직 미연결인 기능
+- `docs/admin-credential-preparation.md`: 추가 관리자 자격 증명 준비와 기존 관리자 보존
+- `docs/admin-accounts.md`: 관리자 등록·ID 로그인·감사 식별과 마이그레이션 절차
 - `public/`: 공개 HTML·CSS·이미지·폰트와 브라우저 JS (기존 공개 URL 유지)
 - `public/js/`: 브라우저 UI와 API 호출 모듈
 - `server/`: 로컬 Node 서버의 저장, 입력 검증, 비밀번호 모듈
@@ -95,9 +97,12 @@ Cloudflare Pages 배포에는 아래 바인딩과 환경 변수가 필요합니�
 | `PASSWORD_PEPPER` | 시크릿 | 비밀번호 해시 |
 | `TURNSTILE_SECRET_KEY` | 시크릿 | 게시 시 봇 검증 |
 | `TURNSTILE_SITE_KEY` | 시크릿 | Turnstile 위젯 표시 |
-| `ADMIN_TOKEN` | 시크릿 | 관리자 로그인용 토큰, 최소 32자 |
+| `ADMIN_TOKEN` | 시크릿 | 기존 관리자 최초 등록·등록 전 호환 로그인용 토큰, 최소 32자 |
 | `ADMIN_SESSION_SECRET` | 시크릿 | 15분 세션 서명용 키, 최소 32자 |
 | `ADMIN_TOTP_SECRET` | 시크릿 | 2요소 로그인용 TOTP Base32 키, 디코딩 후 최소 20바이트 |
+| `ADMIN_PASSWORD_PEPPER` | 시크릿 | 관리자 계정 비밀번호 검증용 독립 키, 최소 32자. 등록·ID 로그인에 필요 |
+| `ADMIN_TOKEN_<발급 ID 대문자>` | 추가 관리자 시크릿 | 개인별 최초 등록 토큰. 등록 완료 후 추가 관리자 토큰만 제거할 수 있음 |
+| `ADMIN_TOTP_SECRET_<발급 ID 대문자>` | 추가 관리자 시크릿 | 개인별 인증 앱 키. 등록 후에도 유지 |
 | `ACCESS_TEAM_DOMAIN` | 선택 변수 | Cloudflare Access 팀 호스트 이름(스킴·경로 제외) |
 | `ACCESS_AUD` | 선택 변수 | Cloudflare Access 애플리케이션의 AUD |
 
@@ -134,7 +139,15 @@ Cloudflare Pages 배포에는 아래 바인딩과 환경 변수가 필요합니�
 
 사이트 내비게이션이나 sitemap에는 관리자 링크를 두지 않아요. 설정과 배포를 마친 뒤 서비스의 `/staff728419`로 직접 접속해 주세요(`/staff728419.html`, `/staff728419/`도 같은 페이지예요). 이전 `/admin`, `/admin.html`, `/admin/`는 404이며 새 주소로 리다이렉트하지 않아요. 페이지에는 noindex와 엄격한 CSP를 적용하지만, 주소 변경은 2요소 인증을 대신하지 않아요. API 주소 `/api/admin/*`는 유지돼요.
 
-### 추가 관리자 자격 증명만 먼저 준비하기
+### 기존 관리자를 유지하며 계정 등록하기
+
+기본 로그인 창은 ID·비밀번호·OTP를 받아요. 처음에는 아래의 **새로 등록**을 눌러 발급 토큰·OTP를 확인하고, 5분 안에 원하는 ID와 비밀번호를 정해요. 등록 완료 시 15분 세션으로 로그인되고 이후에는 ID·비밀번호·OTP를 사용해요. 토큰은 한 번만 계정 등록에 사용할 수 있어요.
+
+기존 관리자도 **현재 ADMIN_TOKEN과 현재 인증 앱**으로 같은 절차를 진행해요. 기존 세 시크릿과 앱 키, OTP 재사용 기록을 교체·초기화하지 않아요. 등록 전에는 기존 토큰 로그인 API가 유지되고, 등록한 뒤에는 같은 토큰으로 일반 로그인하거나 두 번째 계정을 만들 수 없어요. 이미 발급된 세션은 남은 15분 범위에서 이어받아요. 작업 감사의 actor_id에는 설정한 로그인 ID가 기록돼요.
+
+ID는 소문자 영문으로 시작하는 영문·숫자 3~32자, 비밀번호는 제어 문자 없이 12~128자로 정해요. unknown·unregistered는 시스템용이며 admin은 기존 관리자에게 예약돼 있어요. [전체 등록·운영 절차](docs/admin-accounts.md)를 먼저 확인해 주세요.
+
+### 추가 관리자 자격 증명 준비
 
 **이미 운영 중인 관리자의 ADMIN_TOKEN·ADMIN_TOTP_SECRET·ADMIN_SESSION_SECRET을 바꾸지 마세요.** 아래 1~3의 기존 관리자 발급 절차는 최초 설치용이에요. 추가 관리자마다 프로젝트 폴더의 개인 터미널에서 다음 도구를 직접 실행해요. 에이전트는 실행하지 않아요.
 
@@ -144,7 +157,7 @@ node scripts/admin-credentials-setup.mjs
 
 사용 중인 ID와 겹치지 않는 소문자 영문·숫자 3~32자 ID를 정해 두 번 확인해요. 기존 `admin`은 예약돼 있어요. 도구는 개인 토큰과 TOTP 키, 각 보관명 `ADMIN_TOKEN_<대문자 ID>`·`ADMIN_TOTP_SECRET_<대문자 ID>`를 표시해요. 인증 앱의 발급자는 jihs-lostnfound, 계정명은 새 ID로 등록하고 6자리 코드로 연결을 확인해요. 같은 관리자 본인의 두 기기에 등록하고 ID·토큰·키는 비밀번호 관리자에 보관한 뒤 터미널 기록을 지워 주세요. 실제 값은 Git·문서·채팅에 넣지 않아요.
 
-**이번에는 준비·보관까지만 해요. 현재 로그인 서버는 추가 관리자 정보를 아직 사용하지 않아요.** 도구는 파일을 저장하거나 Cloudflare에 자동 등록하지 않고 기존 시크릿·DB도 조회하지 않아요. 지금은 대시보드의 기존 세 항목을 수정하지 마세요. 다중 관리자 로그인·개인별 OTP 재사용 방지·감사 ID 연결은 다음 작업이에요. 자세한 절차는 [추가 관리자 자격 증명 준비](docs/admin-credential-preparation.md)를 확인해 주세요.
+도구는 파일을 저장하거나 Cloudflare에 자동 등록하지 않고 기존 시크릿·DB도 조회하지 않아요. 운영자가 표시된 개인별 이름을 Production의 암호화된 Secret으로 추가하고 배포한 뒤 새 관리자가 **새로 등록**에서 ID·비밀번호를 정해요. 발급 ID는 설정 이름을 구분하는 값이고, 로그인 ID는 화면에서 별도로 선택할 수 있어요. 대시보드의 기존 세 항목을 덮어쓰지 마세요. 자세한 절차는 [추가 관리자 자격 증명 준비](docs/admin-credential-preparation.md)를 확인해 주세요.
 
 ### 1. 시크릿 준비
 
@@ -177,6 +190,8 @@ npx wrangler pages secret put ADMIN_TOTP_SECRET --project-name <프로젝트명>
 
 기존 PASSWORD_PEPPER와 TURNSTILE_*는 조회·교체하지 않아요. 관리자 기능의 세 이름만 등록 여부를 확인하고 값은 출력하지 마세요. wrangler.toml의 vars에 시크릿을 넣지 않아요.
 
+관리자 계정 등록·ID 로그인에는 별도 `ADMIN_PASSWORD_PEPPER`도 필요해요. 운영자가 개인 터미널에서 `openssl rand -base64 32`를 별도로 한 번 실행해 만들고, Pages → Settings → Variables and Secrets에서 **Production의 암호화된 Secret**으로 추가해요. 기존·개인별 토큰/TOTP/세션 키와 모두 다르게 정하고 Preview에는 등록하지 않아요. 에이전트는 생성·조회·설정하지 않아요. 이 키를 교체하면 기존 비밀번호를 다시 설정해야 하므로 안전하게 백업하고 세션 키와 함께 무심코 교체하지 마세요.
+
 ### 4. 마이그레이션을 코드 배포보다 먼저 실행
 
 관리자 코드를 배포하기 **전에** 두 DB의 마이그레이션을 각각 적용해야 해요. 아래 명령은 실행 절차이며 자동 적용하지 않아요. 각 원격 쓰기 전에 SQL 전문·롤백을 검토하고 운영자의 별도 승인을 받아요. 기존 DB의 스키마·행 수를 점검하고 유효한 백업 또는 Time Travel 복원 지점을 확보해 주세요.
@@ -195,6 +210,8 @@ npx wrangler d1 execute DB --env production --remote --file cloudflare/migration
 
 이미 적용되었으면 다시 실행하지 않아요. 기존 운영 DB에 신규 설치용 schema.sql을 대신 실행하지 마세요. 신규 설치 시 게시물 DB에는 `cloudflare/schema.sql`, 관리자 DB에는 `cloudflare/admin/schema.sql`을 사용하고 같은 DB에 0001을 중복 적용하지 않아요. 롤백 파일은 각각 `cloudflare/rollbacks/0001_admin_security.sql`, `cloudflare/admin/rollbacks/0001_admin_storage.sql`이며 별도 승인 후에만 사용해요. 게시물 롤백은 공용 `rate_limits`를 보존해요.
 
+계정 등록 기능을 기존 ADMIN_DB에 추가할 때는 `cloudflare/admin/migrations/0002_admin_accounts.sql`도 **코드 배포보다 먼저**, SQL 전문·롤백 검토와 승인 후 한 번 적용해요. 기존 OTP singleton·감사·제한 행은 유지하고 계정·등록 권한·추가 관리자 OTP 상태 테이블 및 감사 식별 컬럼만 추가해요. 기존 DB에 최신 schema.sql을 재실행하는 것으로 마이그레이션을 대신하지 마세요. 자세한 적용 순서는 `docs/admin-accounts.md`에 있어요.
+
 관리자 DB의 세 테이블과 `admin_totp_state` 초기 행 `(1, 0)`, 기존 DB의 게시물·댓글 행 수 유지와 `hidden` 기본값 0을 확인해요. 기존 DB에 이미 관리자 테이블이 있는 설치라면 이 절차를 그대로 실행하지 말고 데이터 이관을 먼저 검토해 주세요. 기존 TOTP step은 큰 값을 유지하고, 기존 감사 기록은 `status = 'ok'`로 이관하며 로그인 제한 기록은 옮기지 않아요. 원본 관리자 테이블은 새 코드의 운영 검증 이후 별도 지시가 있을 때까지 보존해요. 이 저장소의 2026-10-25 점검은 관리자 테이블이 없는 케이스 B였어요.
 
 Pages 환경별 설정은 [공식 문서](https://developers.cloudflare.com/pages/functions/wrangler-configuration/#production-and-preview-deployments)를 따라요. Production의 D1 목록을 재정의할 때 `DB`와 `ADMIN_DB`를 함께 적고, 다른 비상속 설정인 `IMAGES` 등도 빠짐없이 유지해요. 최상위·Preview에는 `ADMIN_DB`를 넣지 않으며 관리자 시크릿은 파일에 쓰지 않아요. 2026-10-25 사용자 승인으로 새 DB를 생성하고 실제 ID를 루트 설정의 Production 바인딩에 반영했으며, 두 원격 마이그레이션도 적용했어요. **해당 운영 DB에 위 0001 파일을 다시 적용하지 마세요.** Wrangler CLI에 로그인 정보가 없어 연결된 Cloudflare 확장의 원격 D1 API로 파일 전문을 실행했어요. 마이그레이션 이력 테이블을 별도로 만들지 않았으므로 향후 `migrations apply` 사용 전 실제 스키마와 적용 기록을 먼저 대조해요. 코드 푸시·배포는 아직 하지 않았어요. 사용자 게시물은 테스트에 쓰지 않아요. Preview가 운영 DB/R2와 공유될 수 있음도 고려해 주세요.
@@ -203,9 +220,9 @@ Pages 환경별 설정은 [공식 문서](https://developers.cloudflare.com/page
 
 ### 5. 로그인과 API
 
-UI에서 관리자 토큰과 TOTP를 입력하면 /api/admin/login에 Bearer 토큰과 X-Admin-OTP 헤더를 함께 보내요. 성공 후 원본 입력은 지우고, 발급된 세션 토큰만 sessionStorage에 저장해요. 나머지 관리자 API는 이 세션 토큰만 받아요. 새로고침 시 /api/admin/session으로 확인하며, 401·429·만료 시 저장된 세션을 지우고 로그인 화면으로 돌아가요. 로그아웃은 현재 탭의 세션 저장만 지워요.
+UI는 등록 시 토큰+OTP 확인 → 메모리에만 두는 5분 등록 권한 → ID·비밀번호 설정 순서예요. 이후 /api/admin/login에는 JSON의 id·password와 X-Admin-OTP를 보내요. 원본 입력은 제출 즉시 지우고, 최종 15분 세션 토큰만 sessionStorage에 저장해요. 나머지 관리자 API는 이 세션 토큰만 받아요. 새로고침 시 /api/admin/session으로 계정 상태·만료를 확인하며, 401·429·만료 시 저장된 세션을 지우고 로그인 화면으로 돌아가요. 로그아웃은 현재 탭의 세션 저장만 지워요.
 
-다음 curl 예시는 자리표시자만 포함해요. 실제 값을 명령 기록·스크린샷·로그에 남기지 말고, 로그인 응답의 세션 토큰도 공개하지 마세요. 같은 TOTP step은 성공 후 재사용할 수 없어요.
+다음 curl 예시는 등록 전 기존 관리자 호환 API의 자리표시자예요. 계정 등록 후에는 기본 UI에서 ID·비밀번호·OTP로 로그인해요. 실제 값을 명령 기록·스크린샷·로그에 남기지 말고 세션 토큰도 공개하지 마세요. 같은 TOTP step은 성공 후 재사용할 수 없어요.
 
 ```sh
 curl -X POST 'https://<서비스주소>/api/admin/login' \
@@ -221,7 +238,9 @@ curl 'https://<서비스주소>/api/admin/posts?status=all&limit=20' \
 
 | 메서드 | 경로 | 기능 |
 | --- | --- | --- |
-| POST | /api/admin/login | 토큰 + 6자리 OTP 로그인 |
+| POST | /api/admin/register/start | 발급 토큰 + OTP 확인, 5분 단일 계정 등록 권한 |
+| POST | /api/admin/register/complete | 등록 권한 + 직접 정한 id·password로 계정 생성·세션 발급 |
+| POST | /api/admin/login | JSON id·password + 6자리 OTP 로그인. 등록 전 기존 관리자만 토큰 방식 호환 |
 | GET | /api/admin/session | 세션 및 만료 시각 확인 |
 | GET | /api/admin/posts | status, q, limit, cursor 목록 |
 | GET | /api/admin/posts/:id | 숨김 포함 상세·댓글 |
@@ -233,7 +252,7 @@ curl 'https://<서비스주소>/api/admin/posts?status=all&limit=20' \
 
 관리자 목록의 댓글 수는 숨김 포함 전체 수이며 공개 목록은 숨김 댓글을 제외해요. UI에서 숨김 7일 전에는 일반 삭제가 비활성화돼요. 일반 영구 삭제는 항목 이름을 보여 주는 확인을 두 번 거치고, 긴급 삭제는 '삭제'를 직접 입력해야 요청해요. 사진은 인증 fetch로 가져와 Blob URL로 표시하고 사용 후 해제해요.
 
-보안 모델은 토큰 + TOTP의 2요소 로그인, D1의 원자적 TOTP 재사용 방지, HMAC 서명 15분 세션, 숨김 후 7일 보호, 변경 감사 로그와 출처 검사로 구성돼요. 감사에는 토큰·OTP·원문 IP·비밀번호 파생값을 남기지 않아요. 요청 실패 잠금과 일반 요청 제한도 적용돼요.
+보안 모델은 최초 토큰+TOTP 등록, 이후 비밀번호+TOTP 로그인, D1의 관리자별 원자적 TOTP 재사용 방지, HMAC 서명 15분 세션, 숨김 후 7일 보호, ID가 붙는 감사 로그와 출처 검사로 구성돼요. 감사에는 토큰·OTP·원문 IP·비밀번호 파생값을 남기지 않아요. 요청 실패 잠금과 일반 요청 제한도 적용돼요. 등록된 계정은 요청마다 활성 상태와 인증 버전을 확인하므로 계정 단위 세션 차단이 가능해요.
 
 인증·TOTP step·감사·관리자 제한은 `ADMIN_DB`에, 게시물·댓글·숨김 상태는 `DB`에 저장해요. 두 DB를 묶는 트랜잭션은 없어요. 숨김·복구는 게시물 변경 후 감사를 기록하며 감사 실패만으로 성공한 변경을 되돌리지 않아요. 영구 삭제는 먼저 `pending` 감사를 기록하고, 그 기록이 실패하면 삭제하지 않아요. 게시물 DB 삭제 성공 시 `ok`, 실패 시 `failed`로 갱신해요. 마지막 상태 갱신이 실패하면 이미 완료된 삭제는 성공 응답을 유지하고 `pending`이 남으므로 운영자가 두 DB를 확인해야 해요. R2 삭제 실패도 기존처럼 성공 응답과 안전한 오류 로그를 남겨요.
 

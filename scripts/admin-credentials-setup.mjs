@@ -21,7 +21,7 @@ if (!stdin.isTTY || !stdout.isTTY) {
   });
   const rl = createInterface({ input: stdin, output, terminal: true, historySize: 0 });
   try {
-    stdout.write('추가 관리자용 자격 증명 준비 도구예요. 아직 새 관리자 로그인을 활성화하지 않아요.\n');
+    stdout.write('추가 관리자용 토큰·TOTP 준비 도구예요. 이 실행만으로 서비스 계정을 만들지는 않아요.\n');
     stdout.write('화면 공유·터미널 녹화·로그 수집을 끄세요. 출력값을 채팅·Git·문서에 남기지 마세요.\n');
     stdout.write('기존 관리자 시크릿·세션 키·DB를 읽거나 바꾸지 않고 자동 등록도 하지 않아요.\n');
     stdout.write('이미 발급한 사람과 겹치지 않는 새 ID를 사용해 주세요. 실행할 때마다 새 값이 나와요.\n');
@@ -69,7 +69,7 @@ if (!stdin.isTTY || !stdout.isTTY) {
         if (verified) {
           stdout.write('새 키와 인증 앱의 연결을 확인했어요. 실제 서비스 로그인 검증은 아직 아니에요.\n');
           stdout.write('해당 관리자 본인의 두 기기에 등록하고 ID·토큰·키를 비밀번호 관리자에 안전하게 보관해 주세요.\n');
-          stdout.write('추가 관리자 인증 기능을 연결할 때 위의 개인별 이름을 사용해요. 지금은 보관까지만 하세요.\n');
+          stdout.write('운영자가 개인별 이름으로 Production Secret을 추가한 뒤 관리자 화면의 새로 등록에서 ID·비밀번호를 설정해요.\n');
         } else {
           stdout.write('앱 연결을 확인하지 못했어요. 이 값은 서비스에 등록하지 마세요.\n');
           process.exitCode = 1;

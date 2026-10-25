@@ -32,7 +32,7 @@ export function adminJson(data, status = 200, extraHeaders = {}) {
   } });
 }
 
-function canonicalBase32(value) {
+export function canonicalBase32(value) {
   if (typeof value !== 'string' || !/^[A-Za-z2-7]+={0,6}$/.test(value)) return null;
   try {
     const upper = value.toUpperCase();
@@ -81,15 +81,15 @@ export function checkAdminOrigin(request) {
   }
 }
 
-async function hmacKey(secret, usages) {
+export async function hmacKey(secret, usages) {
   return crypto.subtle.importKey('raw', encoder.encode(secret), HMAC, false, usages);
 }
 
-function encode64(bytes) {
+export function encode64(bytes) {
   return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function decode64(value, maxLength) {
+export function decode64(value, maxLength) {
   if (!value || value.length > maxLength || !/^[A-Za-z0-9_-]+$/.test(value)) throw new AdminError(401, AUTH_ERROR);
   try {
     const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(value.length / 4) * 4, '='));
@@ -125,7 +125,7 @@ export async function verifyTotp(secret, code, nowMs = Date.now()) {
   return formatValid ? (results.find(value => value !== null) ?? null) : null;
 }
 
-function bearer(request) {
+export function bearer(request) {
   const header = request.headers.get('Authorization') || '';
   const match = /^Bearer ([^\s,]+)$/i.exec(header);
   return match ? match[1] : '';
@@ -140,9 +140,11 @@ export async function verifyAdminToken(request, config) {
   return crypto.subtle.timingSafeEqual(actual, expected);
 }
 
-export async function issueAdminSession(config, nowMs = Date.now()) {
+export async function issueAdminSession(config, nowMs = Date.now(), identity = null) {
   const exp = Math.floor(nowMs / 1000) + SESSION_SECONDS;
-  const payload = encode64(encoder.encode(JSON.stringify({ exp, jti: crypto.randomUUID() })));
+  const claims = { exp, jti: crypto.randomUUID() };
+  if (identity) { claims.sub = identity.id; claims.ver = identity.auth_version; }
+  const payload = encode64(encoder.encode(JSON.stringify(claims)));
   const key = await hmacKey(config.sessionSecret, ['sign']);
   const signature = encode64(await crypto.subtle.sign('HMAC', key, encoder.encode(payload)));
   return { token: `${payload}.${signature}`, expiresAt: new Date(exp * 1000).toISOString() };
@@ -164,13 +166,19 @@ export async function verifyAdminSession(request, config, nowMs = Date.now()) {
   catch { throw new AdminError(401, AUTH_ERROR); }
   const now = Math.floor(nowMs / 1000);
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-    || Object.keys(payload).length !== 2 || !Number.isSafeInteger(payload.exp)
+    || ![2, 4].includes(Object.keys(payload).length) || !Number.isSafeInteger(payload.exp)
     || payload.exp <= now || payload.exp > now + SESSION_SECONDS
     || typeof payload.jti !== 'string'
     || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.jti)) {
     throw new AdminError(401, AUTH_ERROR);
   }
-  return { expiresAt: new Date(payload.exp * 1000).toISOString() };
+  const hasIdentity = Object.hasOwn(payload, 'sub') || Object.hasOwn(payload, 'ver');
+  if ((hasIdentity && (Object.keys(payload).length !== 4
+    || typeof payload.sub !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.sub)
+    || !Number.isSafeInteger(payload.ver) || payload.ver < 1))
+    || (!hasIdentity && Object.keys(payload).length !== 2)) throw new AdminError(401, AUTH_ERROR);
+  return { expiresAt: new Date(payload.exp * 1000).toISOString(),
+    ...(hasIdentity ? { accountId: payload.sub, authVersion: payload.ver } : {}) };
 }
 
 // Only public JWKS are cached; no request, credential, or identity is retained.
@@ -277,15 +285,16 @@ export async function checkLoginLock(db, ipHash, nowMs = Date.now()) {
 function actionValues(action, targetType, targetId, nowMs) {
   if (!ACTIONS.has(action) || !['admin', 'post', 'comment'].includes(targetType)
     || typeof targetId !== 'string' || targetId.length > 128
-    || (targetType === 'admin' && targetId !== 'admin')) throw new Error('Invalid admin audit action');
+    || (targetType === 'admin' && !/^[a-z][a-z0-9]{2,31}$/.test(targetId))) throw new Error('Invalid admin audit action');
   return [crypto.randomUUID(), action, targetType, targetId, new Date(nowMs).toISOString()];
 }
 
-export async function recordAdminAction(adminDb, action, targetType, targetId, status = 'ok') {
+export async function recordAdminAction(adminDb, action, targetType, targetId, status = 'ok', actorId = 'admin', eventType = action) {
   if (!['pending', 'ok', 'failed'].includes(status)) throw new Error('Invalid admin audit status');
+  if (!/^[a-z][a-z0-9]{2,31}$/.test(actorId) || !/^[a-z_]{1,40}$/.test(eventType)) throw new Error('Invalid admin audit identity');
   const values = actionValues(action, targetType, targetId, Date.now());
-  await adminDb.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at, status)
-    VALUES (?, ?, ?, ?, ?, ?)`).bind(...values, status).run();
+  await adminDb.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at, status, actor_id, event_type)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(...values, status, actorId, eventType).run();
   return values[0];
 }
 
@@ -297,9 +306,9 @@ export async function updateAdminActionStatus(adminDb, id, status) {
 
 // Recheck locks inside each transactional batch: concurrent requests cannot extend
 // an active lock, consume a step while locked, or keep writing failed-login audits.
-const UNLOCKED = `NOT EXISTS (SELECT 1 FROM admin_rate_limits WHERE reset_at > ?
+export const UNLOCKED = `NOT EXISTS (SELECT 1 FROM admin_rate_limits WHERE reset_at > ?
   AND ((key = ? AND count >= ?) OR (key = ? AND count >= ?)))`;
-function lockParams(ipHash, nowMs) { return [nowMs, ipFailureKey(ipHash), 5, GLOBAL_LOCK, 1]; }
+export function lockParams(ipHash, nowMs) { return [nowMs, ipFailureKey(ipHash), 5, GLOBAL_LOCK, 1]; }
 
 export async function recordLoginFailure(db, ipHash, nowMs = Date.now()) {
   const upsertFailure = (key, duration) => db.prepare(`
@@ -310,9 +319,9 @@ export async function recordLoginFailure(db, ipHash, nowMs = Date.now()) {
   `).bind(key, 1, nowMs + duration, ...lockParams(ipHash, nowMs), nowMs, nowMs);
   // Global increment precedes IP increment so the fifth IP failure counts globally.
   await db.batch([
-    db.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at)
-      SELECT ?, ?, ?, ?, ? WHERE ${UNLOCKED}`)
-      .bind(...actionValues('login_failed', 'admin', 'admin', nowMs), ...lockParams(ipHash, nowMs)),
+    db.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at, actor_id, event_type)
+      SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${UNLOCKED}`)
+      .bind(...actionValues('login_failed', 'admin', 'admin', nowMs), 'unknown', 'login_failed', ...lockParams(ipHash, nowMs)),
     upsertFailure(GLOBAL_FAILURES, HOUR),
     upsertFailure(ipFailureKey(ipHash), TEN_MINUTES),
     db.prepare(`INSERT INTO admin_rate_limits (key, count, reset_at)
@@ -327,8 +336,9 @@ export async function recordLoginFailure(db, ipHash, nowMs = Date.now()) {
 export async function consumeTotpStep(db, step, ipHash, nowMs = Date.now()) {
   const result = await db.batch([
     db.prepare(`UPDATE admin_totp_state SET last_step = ?
-      WHERE id = ? AND last_step < ? AND ${UNLOCKED}`)
-      .bind(step, 1, step, ...lockParams(ipHash, nowMs)),
+      WHERE id = ? AND last_step < ?
+      AND NOT EXISTS (SELECT 1 FROM admin_accounts WHERE credential_id = ?) AND ${UNLOCKED}`)
+      .bind(step, 1, step, 'admin', ...lockParams(ipHash, nowMs)),
     db.prepare(`INSERT INTO admin_actions (id, action, target_type, target_id, created_at)
       SELECT ?, ?, ?, ?, ? WHERE changes() = ?`)
       .bind(...actionValues('login_success', 'admin', 'admin', nowMs), 1)
@@ -339,7 +349,8 @@ export async function consumeTotpStep(db, step, ipHash, nowMs = Date.now()) {
 async function prepareAdminRequest(request, env, nowMs) {
   const config = getAdminConfig(env);
   // Authentication and request limits never access the content database.
-  const adminDb = env.ADMIN_DB;
+  const adminDb = typeof env.ADMIN_DB.withSession === 'function'
+    ? env.ADMIN_DB.withSession('first-primary') : env.ADMIN_DB;
   const ipHash = await hashIp(request, env);
   await checkAdminRateLimit(adminDb, ipHash, nowMs);
   await verifyAccessJwt(request, config, nowMs);
@@ -350,13 +361,23 @@ async function prepareAdminRequest(request, env, nowMs) {
 export async function requireAdmin(request, env, nowMs = Date.now()) {
   const context = await prepareAdminRequest(request, env, nowMs);
   const session = await verifyAdminSession(request, context.config, nowMs);
-  return { ...context, ...session };
+  const { resolveAccountIdentity } = await import('./admin-accounts.js');
+  const identity = await resolveAccountIdentity(context.adminDb, session, env, context.config);
+  return { ...context, ...session, ...identity };
 }
 
 export async function handleAdminRequest(request, env) {
   const nowMs = Date.now();
   const path = new URL(request.url).pathname;
   try {
+    if ((path === '/api/admin/register/start' || path === '/api/admin/register/complete'
+      || (path === '/api/admin/login' && !bearer(request)
+        && request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() === 'application/json'))
+      && request.method === 'POST') {
+      const context = await prepareAdminRequest(request, env, nowMs);
+      const { handleAccountAuth } = await import('./admin-accounts.js');
+      return await handleAccountAuth(request, env, context, nowMs);
+    }
     if (path === '/api/admin/login' && request.method === 'POST') {
       const { config, adminDb, ipHash } = await prepareAdminRequest(request, env, nowMs);
       await checkLoginLock(adminDb, ipHash, nowMs);
@@ -364,7 +385,9 @@ export async function handleAdminRequest(request, env) {
         verifyAdminToken(request, config),
         verifyTotp(config.totpSecret, request.headers.get('X-Admin-OTP'), nowMs)
       ]);
-      if (tokenValid && step !== null && await consumeTotpStep(adminDb, step, ipHash, nowMs)) {
+      const { legacyLoginAvailable } = await import('./admin-accounts.js');
+      if (tokenValid && step !== null && await legacyLoginAvailable(adminDb)
+        && await consumeTotpStep(adminDb, step, ipHash, nowMs)) {
         return adminJson(await issueAdminSession(config, nowMs));
       }
       await recordLoginFailure(adminDb, ipHash, nowMs);
@@ -372,7 +395,7 @@ export async function handleAdminRequest(request, env) {
     }
     const session = await requireAdmin(request, env, nowMs);
     if (path === '/api/admin/session' && request.method === 'GET') {
-      return adminJson({ ok: true, expiresAt: session.expiresAt });
+      return adminJson({ ok: true, expiresAt: session.expiresAt, adminId: session.actorId });
     }
     return adminJson({ error: '요청한 경로를 찾을 수 없어요.' }, 404);
   } catch (error) {
