@@ -1,6 +1,6 @@
-name = "jungil-lost-and-found"
+name = "jihs-lostnfound"
 compatibility_date = "2026-10-16"
-pages_build_output_dir = "."
+pages_build_output_dir = "public"
 
 [[d1_databases]]
 binding = "DB"
@@ -8,5 +8,23 @@ database_name = "jungil-lost-and-found"
 database_id = "eb818f90-3064-4032-ab45-d73d87849120"
 
 [[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "jungil-lost-and-found-images"
+
+# Only Production receives administrator storage. Local/Preview retain the
+# existing public DB/R2 above; local administrator tests use a separate config.
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "jungil-lost-and-found"
+database_id = "eb818f90-3064-4032-ab45-d73d87849120"
+migrations_dir = "cloudflare/migrations"
+
+[[env.production.d1_databases]]
+binding = "ADMIN_DB"
+database_name = "jihs-lostnfound-admin"
+database_id = "0e1308ea-e90e-4273-975a-d44b7f5a8c23"
+migrations_dir = "cloudflare/admin/migrations"
+
+[[env.production.r2_buckets]]
 binding = "IMAGES"
 bucket_name = "jungil-lost-and-found-images"
