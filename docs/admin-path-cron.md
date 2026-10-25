@@ -8,6 +8,12 @@
 
 Cloudflare Access를 사용 중이라면 운영자가 페이지 보호 정책도 `/staff728419*`로 바꿔야 해요. `/api/admin/*` 보호는 유지해요. 이 작업에서 Access·DNS·WAF 설정을 변경하지 않아요.
 
+### 이전 경로의 CDN 캐시 대응
+
+주소 변경 배포 후 배포 고유 주소에서는 `/admin`이 404였지만 기본 `jihs-lostnfound.pages.dev`의 같은 경로는 이전 CDN 자산 HIT 200으로 남아 있었어요. 새 쿼리를 붙인 기본 주소도 404여서, 파일 제거와 별개인 캐시 잔존을 확인했어요.
+
+이전 `/admin`, `/admin.html`, `/admin/*`를 Functions 실행 범위에 추가하고 전용 함수가 정적 자산으로 넘기지 않고 404를 반환하게 해요. 응답에는 브라우저·공유 CDN·Cloudflare CDN에 대한 no-store를 명시해요. 새 관리자 경로는 계속 정적으로 제공하며 공개 API·업로드 라우트는 그대로예요. Preview와 Production에서 **쿼리가 없는 원래 `/admin`**을 확인해야 실제 잔존 캐시 대응 완료로 볼 수 있어요. 별도 외부 캐시가 Functions보다 앞에서 응답하면 이 코드만으로 해결됐다고 판단하지 않아요.
+
 ## Cron에서 숨김 글 보호
 
 실제 삭제 함수는 Worker의 import 대상인 `functions/_shared/resolved-cleanup.js`예요. Worker 진입점·스케줄·바인딩은 유지해요.
