@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>관리자 도구 | 중일분실물DB</title>
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/css/admin.css">
+  <script type="module" src="/js/admin.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <p class="brand">중일분실물DB <span>관리자</span></p>
+      <button id="themeButton" class="button quiet" type="button" aria-pressed="false">다크 모드</button>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="page-heading"><h1>관리자 도구</h1><p>게시물과 댓글을 확인하고 관리해요.</p></div>
+    <noscript><p class="notice error">관리자 도구를 사용하려면 자바스크립트를 켜 주세요.</p></noscript>
+    <section id="loginPanel" class="login-panel" aria-labelledby="loginTitle">
+      <div class="section-heading"><h2 id="loginTitle">관리자 로그인</h2><p>관리자 토큰과 인증 앱의 코드를 입력해 주세요.</p></div>
+      <form id="loginForm" autocomplete="off" novalidate>
+        <label for="adminToken">관리자 토큰</label>
+        <input id="adminToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        <label for="adminOtp">인증 코드</label>
+        <input id="adminOtp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="otpHint" required>
+        <p id="otpHint" class="hint">인증 앱에 표시되는 6자리 숫자를 입력해 주세요.</p>
+        <button id="loginButton" class="button primary" type="submit" disabled>로그인</button>
+      </form>
+      <p id="loginNotice" class="notice" role="status" aria-live="polite"></p>
+      <p class="security-note">로그인은 15분 동안 유지돼요. 사용을 마치면 로그아웃해 주세요.</p>
+    </section>
+    <section id="workspace" hidden aria-label="게시물 관리">
+      <div class="session-bar"><p id="sessionExpiry"></p><button id="logoutButton" class="button quiet" type="button">로그아웃</button></div>
+      <p id="actionNotice" class="notice" role="status" aria-live="polite"></p>
+      <div class="toolbar">
+        <div class="tabs" role="tablist" aria-label="공개 상태">
+          <button id="tabAll" type="button" role="tab" aria-selected="true" aria-controls="postList" data-status="all">전체</button>
+          <button id="tabVisible" type="button" role="tab" aria-selected="false" aria-controls="postList" data-status="visible">공개</button>
+          <button id="tabHidden" type="button" role="tab" aria-selected="false" aria-controls="postList" data-status="hidden">숨김</button>
+        </div>
+        <form id="searchForm" class="search-form" role="search">
+          <label class="sr-only" for="searchQuery">물품, 닉네임, 장소 검색</label>
+          <input id="searchQuery" type="search" placeholder="물품, 닉네임, 장소 검색" maxlength="200" autocomplete="off">
+          <button class="button primary" type="submit">검색</button>
+        </form>
+      </div>
+      <div class="list-heading"><h2>게시물</h2><p id="listStatus" role="status" aria-live="polite"></p></div>
+      <div id="postList" role="tabpanel" aria-labelledby="tabAll"></div>
+      <button id="loadMore" class="button more-button" type="button" hidden>더 보기</button>
+    </section>
+  </main>
+  <dialog id="detailDialog" class="detail-dialog" aria-labelledby="detailTitle">
+    <div class="dialog-heading"><h2 id="detailTitle">게시물 상세</h2><button id="closeDetail" class="button quiet" type="button">닫기</button></div>
+    <div id="detailContent"></div>
+  </dialog>
+  <dialog id="forceDialog" class="force-dialog" aria-labelledby="forceTitle">
+    <h2 id="forceTitle">긴급 삭제</h2>
+    <p id="forceDescription"></p>
+    <p class="hint">게시물과 연결된 댓글·사진을 되돌릴 수 없게 삭제해요. 댓글을 선택했다면 해당 댓글만 삭제해요.</p>
+    <label for="forceText">계속하려면 <strong>삭제</strong>를 직접 입력해 주세요.</label>
+    <input id="forceText" type="text" autocomplete="off" spellcheck="false">
+    <div class="dialog-actions"><button id="cancelForce" class="button" type="button">취소</button><button id="confirmForce" class="button danger" type="button" disabled>긴급 삭제</button></div>
+  </dialog>
+</body>
+</html>

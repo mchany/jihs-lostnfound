@@ -94,8 +94,9 @@ function serveStatic(res, pathname) {
   try { decoded = decodeURIComponent(pathname); }
   catch { res.writeHead(400).end(); return; }
 
-  const relative = decoded === '/' ? 'index.html' : decoded.slice(1);
-  const isPublicFile = new Set(['index.html', 'detail.html', 'styles.css', 'tokens.css', 'base.css', 'components.css', 'detail.css', 'theme.css', 'school-emblem.png', 'school-emblem-dark.png']).has(relative);
+  const adminPage = ['/admin', '/admin.html', '/admin/'].includes(decoded);
+  const relative = adminPage ? 'admin.html' : decoded === '/' ? 'index.html' : decoded.slice(1);
+  const isPublicFile = new Set(['admin.html', 'css/admin.css', 'index.html', 'detail.html', 'styles.css', 'tokens.css', 'base.css', 'components.css', 'detail.css', 'theme.css', 'school-emblem.png', 'school-emblem-dark.png']).has(relative);
   const isFont = /^fonts\/[A-Za-z0-9-]+\.woff2$/i.test(relative);
   const isScript = /^js\/[a-z\d-]+\.js$/i.test(relative);
   const isUpload = /^uploads\/[a-f\d-]+\.(?:jpg|png|webp|gif)$/i.test(relative);
@@ -111,10 +112,19 @@ function serveStatic(res, pathname) {
     '.js': 'text/javascript; charset=utf-8', '.png': 'image/png',
     '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.woff2': 'font/woff2'
   };
+  const adminHeaders = {};
+  if (decoded.startsWith('/admin')) {
+    const headerLines = fs.readFileSync(path.join(ROOT, '_headers'), 'utf8').split(/\r?\n/);
+    for (const line of headerLines) {
+      const match = /^  ([^:]+): (.+)$/.exec(line);
+      if (match) adminHeaders[match[1]] = match[2];
+    }
+  }
   res.writeHead(200, {
     'Content-Type': types[path.extname(target).toLowerCase()] || 'application/octet-stream',
     'X-Content-Type-Options': 'nosniff',
-    'Cache-Control': target.endsWith('.html') ? 'no-cache' : 'public, max-age=3600'
+    'Cache-Control': target.endsWith('.html') ? 'no-cache' : 'public, max-age=3600',
+    ...adminHeaders
   });
   fs.createReadStream(target).pipe(res);
 }
