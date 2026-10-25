@@ -8,6 +8,7 @@ import { getPosts, findPost, insertPost, replacePost, removePost, appendComment,
 import { validatePost, validateComment, validateCommentCredentials } from './server/validation.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_ROOT = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
@@ -102,8 +103,9 @@ function serveStatic(res, pathname) {
   const isUpload = /^uploads\/[a-f\d-]+\.(?:jpg|png|webp|gif)$/i.test(relative);
   if (!isPublicFile && !isScript && !isUpload && !isFont) { res.writeHead(404).end('Not found'); return; }
 
-  const target = path.resolve(ROOT, relative);
-  if (!target.startsWith(`${ROOT}${path.sep}`) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+  const staticRoot = isUpload ? ROOT : PUBLIC_ROOT;
+  const target = path.resolve(staticRoot, relative);
+  if (!target.startsWith(`${staticRoot}${path.sep}`) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
     res.writeHead(404).end('Not found');
     return;
   }
@@ -114,7 +116,7 @@ function serveStatic(res, pathname) {
   };
   const adminHeaders = {};
   if (decoded.startsWith('/admin')) {
-    const headerLines = fs.readFileSync(path.join(ROOT, '_headers'), 'utf8').split(/\r?\n/);
+    const headerLines = fs.readFileSync(path.join(PUBLIC_ROOT, '_headers'), 'utf8').split(/\r?\n/);
     for (const line of headerLines) {
       const match = /^  ([^:]+): (.+)$/.exec(line);
       if (match) adminHeaders[match[1]] = match[2];

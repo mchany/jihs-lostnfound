@@ -19,7 +19,7 @@ npm start
 
 ### 1. Pages 프로젝트 만들기
 
-먼저 해당 저장소를 포크합니다. 그 뒤 Cloudflare 대시보드에서 Workers & Pages → Create application → Pages → Connect to Git을 선택하고 포크한 저장소의 `main` 브랜치를 연결합니다. 빌드 출력 디렉터리는 `.`로 설정해요. 관리자 기능의 otplib 의존성 설치와 Functions 번들이 빌드 로그에서 성공하는지 확인해 주세요. 설치가 생략되면 운영자가 빌드 명령에 `npm ci`를 설정하는 등의 조치를 해야 해요. 설정을 바꾸기 전에 현재 로그와 프로젝트 설정을 확인해 주세요. 저장소의 `wrangler.toml`은 Pages 설정 파일입니다.
+먼저 해당 저장소를 포크합니다. 그 뒤 Cloudflare 대시보드에서 Workers & Pages → Create application → Pages → Connect to Git을 선택하고 포크한 저장소의 `main` 브랜치를 연결합니다. 빌드 출력 디렉터리는 `public`으로 설정해요. 정적 웹 파일만 이 폴더에 두고 `functions/`, 설정·SQL·서버·운영 문서는 루트에 유지해요. `public/404.html`로 없는 정적 경로가 홈페이지 대신 404가 되게 하며, `public/_routes.json`은 `/api/*`, `/uploads/*`에만 Functions를 실행해요. 관리자 기능의 otplib 의존성 설치와 Functions 번들이 빌드 로그에서 성공하는지 확인해 주세요. 설치가 생략되면 운영자가 빌드 명령에 `npm ci`를 설정하는 등의 조치를 해야 해요. 설정을 바꾸기 전에 현재 로그와 프로젝트 설정을 확인해 주세요. 저장소의 `wrangler.toml`은 Pages 설정 파일입니다.
 
 ### 2. D1 데이터베이스 만들기
 
@@ -55,8 +55,9 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 
 ## 코드 구성
 
-- `admin.html`, `js/admin.js`, `css/admin.css`: 관리자 UI
-- `_headers`: `/admin*`의 CSP·보안 헤더
+- `public/admin.html`, `public/js/admin.js`, `public/css/admin.css`: 관리자 UI
+- `public/_headers`: `/admin*`의 CSP·보안 헤더
+- `public/_routes.json`, `public/404.html`: Functions 실행 범위와 없는 정적 경로의 404
 - `functions/_shared/admin.js`: TOTP·세션·Access·제한·감사 헬퍼
 - `functions/_shared/admin-moderation.js`, `functions/api/admin/`: 관리자 API와 사진 조회
 - `functions/_shared/photos.js`: 사진 삭제 공용 헬퍼
@@ -66,7 +67,8 @@ Pages Functions는 Cron Trigger를 지원하지 않아서 Worker를 따로 두�
 - `tests/`: 로컬 SQLite API 회귀·보안 검증
 - `docs/admin-stage1.md`, `docs/admin-stage2.md`, `docs/admin-stage3.md`: 단계별 작업·검증 기록
 - `docs/admin-stage4.md`: 관리자 저장소 분리, 원격 적용 결과와 남은 검증
-- `js/`: 브라우저 UI와 API 호출 모듈
+- `public/`: 공개 HTML·CSS·이미지·폰트와 브라우저 JS (기존 공개 URL 유지)
+- `public/js/`: 브라우저 UI와 API 호출 모듈
 - `server/`: 로컬 Node 서버의 저장, 입력 검증, 비밀번호 모듈
 - `workers/resolved-post-cleanup/`: 해결된 게시물 자동 삭제 Worker
 - `functions/api/`: Cloudflare Pages 게시물 API
