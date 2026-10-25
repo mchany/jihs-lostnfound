@@ -39,7 +39,7 @@
 
 ## 기존 데이터·마이그레이션
 
-파일은 cloudflare/admin/migrations/0003_admin_activity_logs.sql이에요. SQL 전문을 검토하고 원격 쓰기 승인을 받은 뒤 **ADMIN_DB에만**, 코드 배포 전에 한 번 적용해요. 기존 0001·0002와 최신 schema.sql을 재실행하지 않아요.
+파일은 cloudflare/admin/migrations/0003_admin_activity_logs.sql이에요. SQL 전문을 검토하고 원격 쓰기 승인을 받은 뒤 **ADMIN_DB에만**, 코드 배포 전에 한 번 적용해요. 기존 0001·0002와 최신 schema.sql을 재실행하지 않아요. 이 프로젝트 운영 ADMIN_DB에는 2026-10-25 사용자 승인 후 적용했으며, 기존 감사·계정·OTP·제한과 공개 게시물·댓글 보존을 확인했어요. **해당 운영 DB에는 0003을 다시 실행하지 않아요.** 새 화면의 Production 반영은 별도 PR 머지·배포 단계예요.
 
 ```sh
 npx wrangler d1 execute ADMIN_DB --env production --remote --file cloudflare/admin/migrations/0003_admin_activity_logs.sql
