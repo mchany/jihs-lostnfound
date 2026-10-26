@@ -6,6 +6,7 @@ import { memoryD1, memoryAdminD1 } from './d1.mjs';
 import { handleAdminRequest, issueAdminSession, getAdminConfig, recordAdminAction, updateAdminActionStatus } from '../functions/_shared/admin.js';
 import { handleModerationRequest } from '../functions/_shared/admin-moderation.js';
 import { formatAdminLog, formatLogTime } from '../public/js/admin-log-format.js';
+import { recordExpiredSessions } from '../functions/_shared/admin-audit.js';
 
 const RFC_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 const TOKEN = 'unit-test-placeholder-activity-token-not-a-credential';
@@ -134,6 +135,77 @@ test('logout audit failure rolls back revocation and logs only a sanitized error
   assert.equal(logged.length, 1); assert.ok(!logged[0].includes('fixture private error'));
 });
 
+test('server-tracked expiry is logged once at its expiry time even without a browser request', async t => {
+  const f = await fixture(t);
+  const tracked = await issueAdminSession(getAdminConfig(f.env), NOW,
+    { id: crypto.randomUUID(), username: 'mchanystaff0', auth_version: 1 }, f.env.ADMIN_DB);
+  assert.equal(f.env.ADMIN_DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_session_expiries').get().n, 1);
+  assert.equal((await f.call('logs?category=auth').then(r => r.json())).logs.length, 0);
+  const expiry = Date.parse(tracked.expiresAt);
+  const pendingId = f.env.ADMIN_DB.sqlite.prepare('SELECT session_id FROM admin_session_expiries').get().session_id;
+  f.clock.mock.mockImplementation(() => expiry + 123456);
+  const reader = await issueAdminSession(getAdminConfig(f.env), expiry + 123456);
+  const results = await Promise.all([0, 1].map(() => f.call('logs?category=auth', { token: reader.token }).then(r => r.json())));
+  for (const result of results) {
+    assert.equal(result.logs.length, 1);
+    const log = result.logs[0];
+    assert.equal(log.adminId, 'mchanystaff0'); assert.equal(log.eventType, 'logout');
+    assert.equal(log.reason, 'session_expired'); assert.equal(log.createdAt, tracked.expiresAt);
+    assert.equal(formatAdminLog(log), `${formatLogTime(tracked.expiresAt)} 관리자 mchanystaff0가 로그아웃했습니다. (세션 만료)`);
+    assert.ok(!JSON.stringify(result).includes(tracked.token));
+    assert.ok(!JSON.stringify(result).includes(pendingId));
+    assert.ok(!JSON.stringify(result).includes('sessionId'));
+  }
+  assert.equal(f.env.ADMIN_DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_session_expiries').get().n, 0);
+  assert.equal((await f.call('logs?category=content', { token: reader.token }).then(r => r.json())).logs.length, 0);
+  assert.equal((await f.call('session', { token: tracked.token })).status, 401);
+});
+
+test('explicit logout suppresses expiry while an independent session expires normally', async t => {
+  const f = await fixture(t);
+  const first = await issueAdminSession(getAdminConfig(f.env), NOW, null, f.env.ADMIN_DB);
+  const second = await issueAdminSession(getAdminConfig(f.env), NOW, null, f.env.ADMIN_DB);
+  assert.equal((await f.call('logout', { method: 'POST', token: first.token })).status, 200);
+  const expiry = Date.parse(second.expiresAt);
+  await recordExpiredSessions(f.env.ADMIN_DB, expiry - 1);
+  assert.equal(f.env.ADMIN_DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_audit_events').get().n, 1);
+  await recordExpiredSessions(f.env.ADMIN_DB, expiry);
+  await recordExpiredSessions(f.env.ADMIN_DB, expiry + 1000);
+  const logs = f.env.ADMIN_DB.sqlite.prepare('SELECT target_text FROM admin_audit_events').all();
+  assert.equal(logs.length, 2);
+  assert.equal(logs.filter(row => row.target_text === 'session_expired').length, 1);
+  assert.equal(logs.filter(row => row.target_text === null).length, 1);
+});
+
+test('expiry audit failure retains pending sessions for retry, without exposing DB errors', async t => {
+  const f = await fixture(t), logged = [];
+  await issueAdminSession(getAdminConfig(f.env), NOW, null, f.env.ADMIN_DB);
+  f.env.ADMIN_DB.sqlite.exec(`CREATE TRIGGER fail_expiry BEFORE INSERT ON admin_audit_events
+    WHEN NEW.target_text = 'session_expired' BEGIN SELECT RAISE(ABORT, 'private fixture'); END`);
+  f.clock.mock.mockImplementation(() => NOW + 900000);
+  const reader = await issueAdminSession(getAdminConfig(f.env), NOW + 900000);
+  t.mock.method(console, 'error', error => logged.push(String(error)));
+  assert.equal((await f.call('logs', { token: reader.token })).status, 500);
+  assert.equal(logged.length, 1); assert.ok(!logged[0].includes('private fixture'));
+  assert.equal(f.env.ADMIN_DB.sqlite.prepare('SELECT COUNT(*) AS n FROM admin_session_expiries').get().n, 1);
+  f.env.ADMIN_DB.sqlite.exec('DROP TRIGGER fail_expiry');
+  assert.equal((await f.call('logs', { token: reader.token }).then(r => r.json())).logs.length, 1);
+});
+
+test('0004 preserves existing immutable logs and fails closed until installed', async t => {
+  const f = await fixture(t);
+  await recordAdminAction(f.env.ADMIN_DB, 'hide', 'post', crypto.randomUUID(), 'ok', 'teacher7', 'hide', 'original');
+  f.env.ADMIN_DB.sqlite.exec('DROP TABLE admin_session_expiries');
+  // A fresh binding object bypasses only the per-binding schema-ready cache.
+  f.env.ADMIN_DB = { ...f.env.ADMIN_DB, withSession: undefined };
+  t.mock.method(console, 'error', () => {});
+  assert.equal((await f.call('session')).status, 503);
+  f.env.ADMIN_DB.sqlite.exec(readFileSync(new URL('../cloudflare/admin/migrations/0004_admin_session_expiry.sql', import.meta.url), 'utf8'));
+  assert.equal((await f.call('session')).status, 200);
+  assert.equal(f.env.ADMIN_DB.sqlite.prepare('SELECT target_text FROM admin_audit_events').get().target_text, 'original');
+  assert.throws(() => f.env.ADMIN_DB.sqlite.prepare('DELETE FROM admin_audit_events').run());
+});
+
 test('registered login and logout use the chosen administrator ID, with no login event for registration-start', async t => {
   const f = await fixture(t);
   const start = await f.call('register/start', { method: 'POST', token: TOKEN, headers: { 'X-Admin-OTP': '081804' } });
@@ -146,6 +218,10 @@ test('registered login and logout use the chosen administrator ID, with no login
   const login = await f.call('login', { method: 'POST', token: '', headers: { 'X-Admin-OTP': '050471' }, data: { id: 'teacher7', password: PASSWORD } });
   assert.equal(login.status, 200);
   const session = await login.json();
+  const pending = f.env.ADMIN_DB.sqlite.prepare('SELECT actor_id,expires_at FROM admin_session_expiries ORDER BY rowid').all();
+  assert.equal(pending.length, 2); // Enrollment and password login both track expiry.
+  assert.ok(pending.every(row => row.actor_id === 'teacher7'));
+  assert.equal(pending[1].expires_at, Date.parse(session.expiresAt));
   assert.equal((await f.call('logout', { method: 'POST', token: session.token })).status, 200);
   const events = f.env.ADMIN_DB.sqlite.prepare('SELECT actor_id,event_type FROM admin_audit_events ORDER BY rowid').all();
   assert.deepEqual(events.map(row => row.event_type), ['login', 'login', 'logout']);

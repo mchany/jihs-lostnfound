@@ -194,7 +194,7 @@ async function finishRegistration(request, env, context, nowMs, pepper) {
     await checkLoginLock(db, ipHash, nowMs);
     throw new AdminError(409, '사용할 수 없는 아이디이거나 등록 정보가 변경됐어요. 다시 확인해 주세요.');
   }
-  return adminJson({ ...await issueAdminSession(config, nowMs, account), adminId: account.username }, 201);
+  return adminJson({ ...await issueAdminSession(config, nowMs, account, db), adminId: account.username }, 201);
 }
 
 async function login(request, env, context, nowMs, pepper) {
@@ -213,7 +213,7 @@ async function login(request, env, context, nowMs, pepper) {
   statements.push(identityAudit(db, row.username, row.username, 'password_login', nowMs));
   const result = await db.batch(statements);
   if (Number(result[index]?.meta?.changes) !== 1) return failed(db, ipHash, nowMs);
-  return adminJson({ ...await issueAdminSession(config, nowMs, row), adminId: row.username });
+  return adminJson({ ...await issueAdminSession(config, nowMs, row, db), adminId: row.username });
 }
 
 export async function legacyLoginAvailable(db) {

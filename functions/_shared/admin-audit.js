@@ -1,7 +1,7 @@
 import { AdminError, adminJson, encode64, decode64 } from './admin.js';
 
 const ready = new WeakMap();
-const required = ['admin_audit_events', 'admin_session_revocations', 'admin_audit_events_no_update',
+const required = ['admin_audit_events', 'admin_session_revocations', 'admin_session_expiries', 'admin_audit_events_no_update',
   'admin_audit_events_no_delete', 'admin_audit_events_no_replace',
   'admin_actions_activity_insert', 'admin_actions_activity_complete',
   'admin_actions_no_delete', 'admin_actions_no_replace', 'admin_actions_guard_update'];
@@ -45,7 +45,23 @@ function decodeCursor(value) {
   } catch { throw new AdminError(400, '목록 커서가 올바르지 않아요.'); }
 }
 
-export async function listAdminLogs(request, context, contentDb) {
+export async function recordExpiredSessions(db, nowMs) {
+  // Reconcile server-issued sessions even if their browser was closed. The batch
+  // serializes concurrent readers and never accepts identity/time from a client.
+  await db.batch([
+    db.prepare(`INSERT INTO admin_audit_events
+      (id, event_type, actor_id, target_type, target_id, target_text, created_at)
+      SELECT s.event_id, ?, s.actor_id, ?, s.actor_id, ?,
+        strftime('%Y-%m-%dT%H:%M:%fZ', s.expires_at / 1000.0, 'unixepoch')
+      FROM admin_session_expiries s WHERE s.expires_at <= ?
+        AND NOT EXISTS (SELECT 1 FROM admin_session_revocations r WHERE r.session_id = s.session_id)
+        AND NOT EXISTS (SELECT 1 FROM admin_audit_events e WHERE e.id = s.event_id)`)
+      .bind('logout', 'admin', 'session_expired', nowMs),
+    db.prepare('DELETE FROM admin_session_expiries WHERE expires_at <= ?').bind(nowMs)
+  ]);
+}
+
+export async function listAdminLogs(request, context, contentDb, nowMs = Date.now()) {
   if (request.method !== 'GET') return adminJson({ error: '로그는 조회만 할 수 있어요.' }, 405, { Allow: 'GET' });
   const db = context.adminDb, url = new URL(request.url);
   const category = url.searchParams.get('category') || 'all';
@@ -70,6 +86,7 @@ export async function listAdminLogs(request, context, contentDb) {
     blockConditions.push('(created_at < ? OR (created_at = ? AND id < ?))');
     blockValues.push(createdAt, createdAt, id);
   }
+  await recordExpiredSessions(db, nowMs);
   const [result, pending, blocks] = await Promise.all([
     db.prepare(`SELECT id, event_type, actor_id, target_type, target_id, target_text, created_at,
       (SELECT a.event_type FROM admin_actions a WHERE a.id = admin_audit_events.id) AS source_event_type
@@ -89,6 +106,7 @@ export async function listAdminLogs(request, context, contentDb) {
   const page = rows.slice(0, limit);
   return adminJson({ logs: page.map(row => ({ id: row.id, eventType: row.source_event_type === 'report_dismiss' ? 'report_dismiss' : row.event_type, adminId: row.actor_id,
     targetType: row.target_type, targetId: row.target_id, targetText: row.target_text, createdAt: row.created_at,
+    ...(row.event_type === 'logout' && row.target_text === 'session_expired' ? { reason: 'session_expired' } : {}),
     ...(row.event_type === 'block' ? { duration: row.duration, expiresAt: row.expires_at === null ? null : new Date(row.expires_at).toISOString() } : {}) })),
   nextCursor: rows.length > limit ? encodeCursor(page.at(-1)) : null, unconfirmedCount: Number(pending?.n || 0) });
 }
@@ -104,7 +122,8 @@ export async function logoutAdmin(request, context, nowMs) {
     db.prepare(`INSERT INTO admin_audit_events
       (id, event_type, actor_id, target_type, target_id, target_text, created_at)
       SELECT ?, ?, ?, ?, ?, ?, ? WHERE changes() = ?`)
-      .bind(crypto.randomUUID(), 'logout', actorId, 'admin', actorId, null, createdAt, 1)
+      .bind(crypto.randomUUID(), 'logout', actorId, 'admin', actorId, null, createdAt, 1),
+    db.prepare('DELETE FROM admin_session_expiries WHERE session_id = ?').bind(sessionId)
   ]);
   return adminJson({ ok: true });
 }

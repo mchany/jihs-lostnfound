@@ -140,13 +140,17 @@ export async function verifyAdminToken(request, config) {
   return crypto.subtle.timingSafeEqual(actual, expected);
 }
 
-export async function issueAdminSession(config, nowMs = Date.now(), identity = null) {
+export async function issueAdminSession(config, nowMs = Date.now(), identity = null, db = null) {
   const exp = Math.floor(nowMs / 1000) + SESSION_SECONDS;
   const claims = { exp, jti: crypto.randomUUID() };
   if (identity) { claims.sub = identity.id; claims.ver = identity.auth_version; }
   const payload = encode64(encoder.encode(JSON.stringify(claims)));
   const key = await hmacKey(config.sessionSecret, ['sign']);
   const signature = encode64(await crypto.subtle.sign('HMAC', key, encoder.encode(payload)));
+  if (db) {
+    await db.prepare(`INSERT INTO admin_session_expiries (session_id, event_id, actor_id, expires_at)
+      VALUES (?, ?, ?, ?)`).bind(claims.jti, crypto.randomUUID(), identity?.username || 'admin', exp * 1000).run();
+  }
   return { token: `${payload}.${signature}`, expiresAt: new Date(exp * 1000).toISOString() };
 }
 
@@ -394,7 +398,7 @@ export async function handleAdminRequest(request, env) {
       const { legacyLoginAvailable } = await import('./admin-accounts.js');
       if (tokenValid && step !== null && await legacyLoginAvailable(adminDb)
         && await consumeTotpStep(adminDb, step, ipHash, nowMs)) {
-        return adminJson(await issueAdminSession(config, nowMs));
+        return adminJson(await issueAdminSession(config, nowMs, null, adminDb));
       }
       await recordLoginFailure(adminDb, ipHash, nowMs);
       throw new AdminError(401, AUTH_ERROR);
@@ -402,7 +406,7 @@ export async function handleAdminRequest(request, env) {
     const session = await requireAdmin(request, env, nowMs);
     if (path === '/api/admin/logs') {
       const { listAdminLogs } = await import('./admin-audit.js');
-      return await listAdminLogs(request, session, env.DB);
+      return await listAdminLogs(request, session, env.DB, nowMs);
     }
     if (path === '/api/admin/logout') {
       const { logoutAdmin } = await import('./admin-audit.js');
