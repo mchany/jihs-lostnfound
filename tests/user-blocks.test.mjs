@@ -247,8 +247,7 @@ test('middleware fails closed on secret/storage failures; allowed HEAD/static re
 
 test('additive migration preserves existing content, passwords, reports and counters without inventing author identities', t => {
   const db = memoryD1(false, false); t.after(() => db.sqlite.close());
-  const full = readFileSync(new URL('../cloudflare/schema.sql', import.meta.url), 'utf8');
-  db.sqlite.exec(full.split('-- Apply to the content DB before deploying')[0]);
+  db.sqlite.exec(readFileSync(new URL('./fixtures/content-before-user-blocks.sql', import.meta.url), 'utf8'));
   const id = crypto.randomUUID();
   db.sqlite.prepare(`INSERT INTO posts (id,type,item,location,simple_description,nickname,password_salt,password_hash,created_at,updated_at)
     VALUES (?,'lost','old','here','text','nickname','salt','hash','date','date')`).run(id);
@@ -317,8 +316,7 @@ test('renewal keeps the author and block identity; a new cookie on the same IP r
 
 test('cookie migration retires active HMAC blocks and preserves original author metadata and immutable audits', t => {
   const db = memoryD1(false, false); t.after(() => db.sqlite.close());
-  const schema = readFileSync(new URL('../cloudflare/schema.sql', import.meta.url), 'utf8');
-  db.sqlite.exec(schema.split('-- Apply to the content DB before deploying')[0]);
+  db.sqlite.exec(readFileSync(new URL('./fixtures/content-before-user-blocks.sql', import.meta.url), 'utf8'));
   db.sqlite.exec(readFileSync(new URL('../cloudflare/migrations/0003_user_blocks.sql', import.meta.url), 'utf8'));
   const token = 'public-password:v1:network:' + 'a'.repeat(64);
   db.sqlite.prepare(`INSERT INTO posts (id,type,item,location,simple_description,nickname,password_salt,password_hash,created_at,updated_at,author_token)
@@ -337,4 +335,21 @@ test('cookie migration retires active HMAC blocks and preserves original author 
     .run('cookie-author:v1:' + 'b'.repeat(64));
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM user_block_events').get().n, 2);
   assert.equal(db.sqlite.prepare('PRAGMA foreign_key_check').all().length, 0);
+});
+
+test('fresh cookie schema matches upgraded runtime tables, indexes and triggers without an empty legacy archive', t => {
+  const fresh = memoryD1(true, false), upgraded = memoryD1(false, false);
+  t.after(() => { fresh.sqlite.close(); upgraded.sqlite.close(); });
+  upgraded.sqlite.exec(readFileSync(new URL('./fixtures/content-before-user-blocks.sql', import.meta.url), 'utf8'));
+  for (const name of ['0003_user_blocks.sql', '0004_cookie_user_blocks.sql']) {
+    upgraded.sqlite.exec(readFileSync(new URL('../cloudflare/migrations/' + name, import.meta.url), 'utf8'));
+  }
+  const runtimeSchema = db => db.sqlite.prepare(`SELECT type,name,tbl_name,sql FROM sqlite_master
+    WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND tbl_name <> 'retired_hmac_user_blocks'
+    ORDER BY type,name`).all().map(row => ({ ...row, sql: row.sql.replace(/\s+/g, '').replaceAll('IFNOTEXISTS', '') }));
+  assert.deepEqual(runtimeSchema(fresh), runtimeSchema(upgraded));
+  assert.equal(fresh.sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'retired_hmac_user_blocks'").get().n, 0);
+  assert.equal(upgraded.sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'retired_hmac_user_blocks'").get().n, 1);
+  assert.equal(fresh.sqlite.prepare('PRAGMA quick_check').get().quick_check, 'ok');
+  assert.deepEqual(fresh.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
 });

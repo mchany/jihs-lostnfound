@@ -346,7 +346,7 @@ test('permanent removal cascades report history and comments before deleting the
 
 test('additive migration preserves every existing content/credential/visibility field and initializes counts to zero', t => {
   const db = memoryD1(false, false); t.after(() => db.sqlite.close());
-  const legacy = readFileSync(new URL('../cloudflare/schema.sql', import.meta.url), 'utf8').split('CREATE TABLE content_reports')[0]
+  const legacy = readFileSync(new URL('./fixtures/content-before-user-blocks.sql', import.meta.url), 'utf8').split('CREATE TABLE content_reports')[0]
     .replace(/,\r?\n  report_count[^\r\n]+\r?\n  report_hidden[^\r\n]+/g, '');
   db.sqlite.exec(legacy);
   db.sqlite.exec(`INSERT INTO posts (id,type,item,location,simple_description,nickname,password_salt,password_hash,created_at,updated_at,hidden,hidden_at)
