@@ -10,6 +10,7 @@ import { onRequest as imageRoute } from '../functions/api/admin/uploads/[filenam
 import { onRequest as authRoute } from '../functions/api/admin/[[path]].js';
 import { onRequest as publicRoute } from '../functions/api/[[path]].js';
 import { onRequestGet as publicImage } from '../functions/uploads/[filename].js';
+import { passwordCookie } from './password-identity-fixture.mjs';
 
 // The only TOTP key used by tests is the public RFC 6238 SHA-1 vector.
 const RFC_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
@@ -69,7 +70,8 @@ async function fixture(t) {
     assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
     return response;
   }
-  const pub = (path, method = 'GET', body) => publicRoute({ env, request: makeRequest(path, { method, body, token: null }) });
+  const cookie = await passwordCookie('https://test.invalid', env);
+  const pub = (path, method = 'GET', body) => publicRoute({ env, request: makeRequest(path, { method, body, token: null, headers: { Cookie: cookie } }) });
   const photo = filename => publicImage({ env, params: { filename } });
   async function create(extra = {}) {
     const input = { type: 'lost', item: '[TEST]item', nickname: '[TEST]admin', location: '[TEST]location',

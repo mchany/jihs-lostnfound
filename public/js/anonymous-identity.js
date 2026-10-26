@@ -32,5 +32,5 @@ export function ensureAnonymousIdentity() {
   return pending;
 }
 
-// Foundation only: cookie failure does not block public reading or existing actions.
+// Public reading stays available; password-protected writes await this helper.
 if (typeof document !== 'undefined') void ensureAnonymousIdentity().catch(() => {});

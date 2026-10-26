@@ -3,7 +3,7 @@ import { validateComment, validateCommentCredentials, validatePost } from '../..
 import { hashPassword, verifyPassword } from '../_shared/security.js';
 import { ensureResolvedCleanupSchema } from '../_shared/resolved-cleanup.js';
 import { submitReport } from '../_shared/reports.js';
-import { checkContentPassword, PasswordAttemptError, passwordStorageError } from '../../server/password-attempts.js';
+import { checkContentPassword, requirePasswordIdentity, PasswordAttemptError, passwordStorageError } from '../../server/password-attempts.js';
 import { d1PasswordAttemptStore } from '../_shared/password-attempts.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -22,10 +22,11 @@ function errorResponse(error) {
 }
 
 async function checkPassword(request, env, body, record, type = 'post', id = record.id, nickname = null) {
+  if (typeof env.PASSWORD_PEPPER !== 'string' || env.PASSWORD_PEPPER.length < 32) throw passwordStorageError();
+  const identityId = await requirePasswordIdentity(request, env);
   let store;
   try { store = d1PasswordAttemptStore(env.DB); } catch { throw passwordStorageError(); }
-  return checkContentPassword({ store, secret: env.PASSWORD_PEPPER,
-    address: request.headers.get('CF-Connecting-IP') || 'unknown', type, id,
+  return checkContentPassword({ store, identityId, type, id,
     challengeToken: body.passwordTurnstileToken,
     verifyChallenge: token => verifyTurnstile(request, token, env.TURNSTILE_SECRET_KEY, 'password_check'),
     verify: async () => {

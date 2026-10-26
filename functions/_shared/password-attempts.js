@@ -17,14 +17,15 @@ export function d1PasswordAttemptStore(database) {
         db.prepare(`INSERT INTO rate_limits (key, count, reset_at) SELECT ?, 1, ?
           WHERE EXISTS (SELECT 1 FROM rate_limits WHERE key = ? AND count <= ? AND reset_at > ?)
           AND EXISTS (SELECT 1 FROM rate_limits WHERE key = ? AND count <= ? AND reset_at > ?) ${upsert}`)
-          .bind(keys.network, now + LIMIT.window, keys.pair, LIMIT.pair, now, keys.burst, LIMIT.burst, now,
-            now, LIMIT.networkChallenge + 1, now),
+          .bind(keys.browser, now + LIMIT.window, keys.pair, LIMIT.pair, now, keys.burst, LIMIT.burst, now,
+            now, LIMIT.browserChallenge + 1, now),
         db.prepare('SELECT key, count, reset_at FROM rate_limits WHERE key IN (?, ?, ?, ?) AND reset_at > ?')
-          .bind(keys.pair, keys.burst, keys.network, keys.failure, now),
-        // Bounded cleanup, restricted to this feature. No user content or admin/report counters.
+          .bind(keys.pair, keys.burst, keys.browser, keys.failure, now),
+        // Retire expired IP/HMAC password buckets as well as expired cookie buckets.
+        // Report counters and persisted report identities are outside these ranges.
         db.prepare(`DELETE FROM rate_limits WHERE key IN (SELECT key FROM rate_limits
-          WHERE key >= ? AND key < ? AND reset_at <= ? LIMIT ?)`)
-          .bind(PASSWORD_PREFIX, PASSWORD_PREFIX + '\uffff', now, 100)
+          WHERE ((key >= ? AND key < ?) OR (key >= ? AND key < ?)) AND reset_at <= ? LIMIT ?)`)
+          .bind(PASSWORD_PREFIX, PASSWORD_PREFIX + '\uffff', 'public-password:v1:', 'public-password:v1:\uffff', now, 100)
       ]);
       if (results.some(result => result.success === false)) throw new Error('Password attempt transaction failed');
       const rows = new Map((results[3]?.results || []).map(row => [row.key, row]));

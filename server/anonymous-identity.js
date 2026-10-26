@@ -30,6 +30,27 @@ function cookieValue(header, name) {
   return parseCookie(header, { decode: value => value })[name] ?? null;
 }
 
+// Read-only verification for protected APIs: never issue or renew a cookie here.
+// A missing/invalid token must complete the separate storage-confirmation flow.
+export async function readAnonymousIdentity(request, env, { localDevelopment = false } = {}) {
+  const url = new URL(request.url);
+  const local = localDevelopment && url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !local) return null;
+  const secret = env.ANONYMOUS_ID_SECRET;
+  if (typeof secret !== 'string' || secret.length < 32) throw new Error('Identity key is unavailable');
+  let value;
+  try { value = cookieValue(request.headers.get('Cookie') || '', local ? LOCAL_COOKIE : IDENTITY_COOKIE); }
+  catch { return null; }
+  if (!value || value.length > 160) return null;
+  const parts = value.split('.');
+  if (parts.length !== 4 || parts[0] !== 'v1' || !decode(parts[1]) || !/^[1-9]\d{0,11}$/.test(parts[2])) return null;
+  const expires = Number(parts[2]), signature = decode(parts[3]), now = Math.floor(Date.now() / 1000);
+  if (!signature || expires <= now || expires > now + IDENTITY_MAX_AGE) return null;
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  if (!await crypto.subtle.verify('HMAC', key, signature, payload(url.origin, parts[1], expires))) return null;
+  return { id: parts[1], expires };
+}
+
 async function identityRequest(request, env, localDevelopment) {
   if (request.method !== 'POST') {
     const result = response({ error: 'POST 요청을 사용해 주세요.' }, 405);
@@ -50,17 +71,8 @@ async function identityRequest(request, env, localDevelopment) {
   if (typeof secret !== 'string' || secret.length < 32) throw new Error('Identity key is unavailable');
   const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
   const now = Math.floor(Date.now() / 1000);
-  let id, expires;
-  if (value && value.length <= 160) {
-    const parts = value.split('.');
-    if (parts.length === 4 && parts[0] === 'v1' && decode(parts[1]) && /^[1-9]\d{0,11}$/.test(parts[2])) {
-      const expiry = Number(parts[2]), signature = decode(parts[3]);
-      if (signature && expiry > now && expiry <= now + IDENTITY_MAX_AGE
-        && await crypto.subtle.verify('HMAC', key, signature, payload(url.origin, parts[1], expiry))) {
-        id = parts[1]; expires = expiry;
-      }
-    }
-  }
+  const identity = await readAnonymousIdentity(request, env, { localDevelopment });
+  let id = identity?.id, expires = identity?.expires;
   const confirmed = Boolean(id);
   let cookie = null;
   if (!confirmed || expires - now <= IDENTITY_RENEW_WINDOW) {

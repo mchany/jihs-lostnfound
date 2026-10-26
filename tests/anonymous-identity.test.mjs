@@ -35,7 +35,7 @@ test('first issuance creates a 256-bit host-only persistent cookie using cookie 
   const body = await response.json();
   assert.deepEqual(body, { ok: true, confirmed: false, expiresAt: cookie.expires.toISOString() });
   assert.ok(!JSON.stringify(body).includes(parts[1]) && !JSON.stringify(body).includes(SECRET));
-  assert.deepEqual(accessed, ['ANONYMOUS_ID_SECRET']);
+  assert.deepEqual([...new Set(accessed)], ['ANONYMOUS_ID_SECRET']);
   for (const name of ['Cache-Control', 'CDN-Cache-Control', 'Cloudflare-CDN-Cache-Control']) assert.equal(response.headers.get(name), 'no-store');
   assert.equal(response.headers.get('Vary'), 'Cookie'); assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
   assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);

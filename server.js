@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword } from './server/security.js';
 import { getPosts, findPost, insertPost, replacePost, removePost, appendComment, findComment, replaceComment, removeComment, savePhoto, removePhoto, reportContent } from './server/storage.js';
 import { validatePost, validateComment, validateCommentCredentials } from './server/validation.js';
-import { checkContentPassword, memoryPasswordAttemptStore, PasswordAttemptError, passwordAttemptKeys } from './server/password-attempts.js';
+import { checkContentPassword, requirePasswordIdentity, memoryPasswordAttemptStore, PasswordAttemptError, passwordAttemptKeys } from './server/password-attempts.js';
 import { handleAnonymousIdentity } from './server/anonymous-identity.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -14,7 +14,7 @@ const PUBLIC_ROOT = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const passwordAttempts = memoryPasswordAttemptStore();
-// The local JSON server has no pepper requirement; use a process-only random key by default.
+// Existing local reporting HMAC only; password rate limits use the signed cookie.
 const localRateSecret = process.env.PASSWORD_PEPPER ?? crypto.randomBytes(32).toString('hex');
 
 function publicPost(post) {
@@ -41,9 +41,15 @@ function send(res, status, payload, headers = {}) {
 }
 function fail(res, status, error) { send(res, status, { error }); }
 
-function checkPassword(req, body, record, type = 'post', id = record.id, nickname = null) {
-  return checkContentPassword({ store: passwordAttempts, secret: localRateSecret,
-    address: req.socket.remoteAddress || 'unknown', type, id, challengeToken: body.passwordTurnstileToken,
+async function checkPassword(req, body, record, type = 'post', id = record.id, nickname = null) {
+  const request = new Request(new URL(req.url, `http://${req.headers.host || 'localhost'}`), {
+    method: req.method, headers: { ...(req.headers.cookie ? { Cookie: req.headers.cookie } : {}),
+      ...(req.headers.origin ? { Origin: req.headers.origin } : {}),
+      ...(req.headers['sec-fetch-site'] ? { 'Sec-Fetch-Site': req.headers['sec-fetch-site'] } : {}) }
+  });
+  const identityId = await requirePasswordIdentity(request,
+    { ANONYMOUS_ID_SECRET: process.env.ANONYMOUS_ID_SECRET }, { localDevelopment: true });
+  return checkContentPassword({ store: passwordAttempts, identityId, type, id, challengeToken: body.passwordTurnstileToken,
     verifyChallenge: token => verifyTurnstile(req, token, 'password_check'),
     verify: async () => {
       const valid = await verifyPassword(String(body.password || ''), record);

@@ -5,9 +5,10 @@ import { runInNewContext } from 'node:vm';
 
 function apiContext(fetch, challenge) {
   const source = readFileSync(new URL('../public/js/api.js', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '')
     .replace("const { requestPasswordChallenge } = await import('./password-challenge.js');", '')
     .replaceAll('export const ', 'const ');
-  const context = { fetch, requestPasswordChallenge: challenge };
+  const context = { fetch, requestPasswordChallenge: challenge, ensureAnonymousIdentity: async () => {} };
   runInNewContext(source + ';globalThis.send = request;', context);
   return context;
 }
@@ -42,6 +43,37 @@ test('cancellation never retries; invalid challenge does not loop; 429 preserves
   await assert.rejects(context.send('/posts/test', { method: 'DELETE', body: '{}' }),
     e => e.status === 429 && e.retryAfter === 90 && e.message.includes('2분'));
   assert.equal(prompts, 1);
+});
+
+test('all password operations prepare cookies before fetch; reads, creation and reporting do not use the password preparation path', async () => {
+  const events = [];
+  const context = apiContext(async () => { events.push('fetch'); return Response.json({ ok: true }); }, async () => {});
+  context.ensureAnonymousIdentity = async () => { events.push('cookie'); };
+  for (const [path, method] of [['/posts/id/verify', 'POST'], ['/posts/id/resolve', 'POST'], ['/posts/id', 'PUT'],
+    ['/posts/id', 'DELETE'], ['/posts/id/comments/comment', 'PUT'], ['/posts/id/comments/comment', 'DELETE']]) {
+    events.length = 0; await context.send(path, { method, body: '{}' }); assert.deepEqual(events, ['cookie', 'fetch']);
+  }
+  for (const [path, method] of [['/posts/id', 'GET'], ['/posts', 'POST'], ['/posts/id/comments', 'POST'], ['/posts/id/report', 'POST']]) {
+    events.length = 0; await context.send(path, { method }); assert.deepEqual(events, ['fetch']);
+  }
+  context.ensureAnonymousIdentity = async () => { throw new Error('쿠키를 허용해 주세요.'); };
+  events.length = 0; await assert.rejects(context.send('/posts/id', { method: 'DELETE', body: '{}' }), /쿠키를 허용/);
+  assert.deepEqual(events, []);
+});
+
+test('cookie recovery retries at most once and preserves the request body, credentials and challenge retry boundary', async () => {
+  const sent = []; let preparations = 0;
+  const context = apiContext(async (_path, options) => {
+    sent.push(options); assert.equal(options.credentials, 'same-origin');
+    return sent.length === 1 ? Response.json({ code: 'ANONYMOUS_ID_REQUIRED' }, { status: 428 }) : Response.json({ ok: true });
+  }, async () => 'challenge');
+  context.ensureAnonymousIdentity = async () => { preparations++; };
+  await context.send('/posts/id', { method: 'DELETE', body: '{"password":"1234"}' });
+  assert.equal(sent.length, 2); assert.equal(preparations, 2); assert.equal(sent[0].body, sent[1].body);
+  context.fetch = async () => Response.json({ code: 'ANONYMOUS_ID_REQUIRED' }, { status: 428 });
+  preparations = 0;
+  await assert.rejects(context.send('/posts/id', { method: 'DELETE', body: '{}' }), error => error.code === 'ANONYMOUS_ID_REQUIRED');
+  assert.equal(preparations, 2);
 });
 
 test('password challenge lifecycle uses one widget controller, fresh tokens, cancellation and no concurrent token sharing', async () => {

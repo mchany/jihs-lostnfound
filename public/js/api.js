@@ -1,11 +1,26 @@
-async function request(path, options = {}, challenged = false) {
+import { ensureAnonymousIdentity } from './anonymous-identity.js';
+
+function passwordRequest(path, options) {
+  const method = options.method || 'GET';
+  return (['PUT', 'DELETE'].includes(method) && /^\/posts\/[^/?]+(?:\/comments\/[^/?]+)?$/.test(path))
+    || (method === 'POST' && /^\/posts\/[^/?]+\/(verify|resolve)$/.test(path));
+}
+
+async function request(path, options = {}, challenged = false, identityRetried = false) {
+  const needsIdentity = passwordRequest(path, options);
+  if (needsIdentity) await ensureAnonymousIdentity();
   const headers = { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
-  const response = await fetch(`/api${path}`, { ...options, headers });
+  const response = await fetch(`/api${path}`, { ...options, credentials: 'same-origin', headers });
   const payload = await response.json().catch(() => ({}));
+  // A cookie may have expired or been removed between preparation and the write.
+  // 428 is returned before password calculation or any content mutation.
+  if (needsIdentity && response.status === 428 && payload.code === 'ANONYMOUS_ID_REQUIRED' && !identityRetried) {
+    return request(path, options, challenged, true);
+  }
   if (response.status === 403 && payload.code === 'PASSWORD_CHALLENGE_REQUIRED' && !challenged && options.body) {
     const { requestPasswordChallenge } = await import('./password-challenge.js');
     const passwordTurnstileToken = await requestPasswordChallenge();
-    return request(path, { ...options, body: JSON.stringify({ ...JSON.parse(options.body), passwordTurnstileToken }) }, true);
+    return request(path, { ...options, body: JSON.stringify({ ...JSON.parse(options.body), passwordTurnstileToken }) }, true, identityRetried);
   }
   if (!response.ok) {
     const error = new Error(payload.error || '요청을 처리하지 못했어요.');

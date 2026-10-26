@@ -8,6 +8,8 @@ import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { hashPassword } from '../server/security.js';
 import { copyIdentitySupport } from './identity-fixture.mjs';
+import { parseSetCookie } from 'cookie';
+import { IDENTITY_SECRET } from './password-identity-fixture.mjs';
 
 test('isolated local HTTP server shares quotas across routes, ignores spoofed client IP and returns Retry-After', { timeout: 15000 }, async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'jihs-password-test-'));
@@ -33,17 +35,27 @@ test('isolated local HTTP server shares quotas across routes, ignores spoofed cl
   await writeFile(path.join(root, 'data/posts.json'), JSON.stringify([record, { ...record, id: otherId, comments: [] }]));
   const reservation = createServer(); reservation.listen(0, '127.0.0.1'); await once(reservation, 'listening');
   const port = reservation.address().port; await new Promise(resolve => reservation.close(resolve));
-  child = spawn(process.execPath, ['server.js'], { cwd: root, env: { PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  child = spawn(process.execPath, ['server.js'], { cwd: root, env: { PORT: String(port), ANONYMOUS_ID_SECRET: IDENTITY_SECRET }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(() => { throw new Error('Fixture server did not start'); })]);
   const origin = `http://127.0.0.1:${port}`;
+  async function issueCookie() {
+    const response = await fetch(origin + '/api/identity', { method: 'POST', headers: { Origin: origin } });
+    assert.equal(response.status, 201);
+    const cookie = parseSetCookie(response.headers.get('Set-Cookie'));
+    return `${cookie.name}=${cookie.value}`;
+  }
+  const cookie = await issueCookie(), otherCookie = await issueCookie();
   let clientNumber = 0;
   const call = (suffix, method = 'POST', body = { password: '1234' }) => fetch(origin + '/api/posts/' + postId + suffix,
-    { method, headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.' + (++clientNumber) }, body: JSON.stringify(body) });
+    { method, headers: { 'Content-Type': 'application/json', Cookie: cookie, 'CF-Connecting-IP': '192.0.2.' + (++clientNumber) }, body: JSON.stringify(body) });
   for (let i = 0; i < 10; i++) assert.equal((await call('/verify')).status, 200);
   const response = await call('', 'DELETE');
   assert.equal(response.status, 429); assert.ok(Number(response.headers.get('Retry-After')) > 0);
   assert.equal((await response.json()).code, 'PASSWORD_RATE_LIMITED');
-  assert.equal((await fetch(origin + '/api/posts/' + otherId + '/verify', { method: 'POST', body: JSON.stringify({ password: '1234' }) })).status, 200);
+  assert.equal((await fetch(origin + '/api/posts/' + otherId + '/verify', { method: 'POST', headers: { Cookie: cookie }, body: JSON.stringify({ password: '1234' }) })).status, 200);
+  assert.equal((await fetch(origin + '/api/posts/' + postId + '/verify', { method: 'POST', headers: { Cookie: otherCookie }, body: JSON.stringify({ password: '1234' }) })).status, 200);
+  const missing = await fetch(origin + '/api/posts/' + postId + '/verify', { method: 'POST', body: JSON.stringify({ password: '1234' }) });
+  assert.equal(missing.status, 428); assert.equal((await missing.json()).code, 'ANONYMOUS_ID_REQUIRED');
   for (let i = 0; i < 10; i++) assert.equal((await call('/comments/' + commentId, 'DELETE', { nickname: 'wrong-' + i, password: '1234' })).status, 403);
   assert.equal((await call('/comments/' + commentId, 'DELETE', { nickname: 'author', password: '1234' })).status, 429);
   const detail = await (await fetch(origin + '/api/posts/' + postId)).json();

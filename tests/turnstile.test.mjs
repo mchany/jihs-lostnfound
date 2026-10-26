@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { memoryD1 } from './d1.mjs';
 import { hashPassword } from '../functions/_shared/security.js';
 import { onRequest } from '../functions/api/[[path]].js';
+import { passwordCookie } from './password-identity-fixture.mjs';
 
 const HOST = 'turnstile-test.invalid';
 const PEPPER = 'isolated-turnstile-test-pepper-not-a-real-secret';
@@ -51,10 +52,11 @@ for (const action of ['post_update', 'comment_create', 'comment_update']) {
       return Response.json(validation);
     });
     // Independent clients isolate Siteverify cases from the shared password quota.
-    const send = token => {
+    const send = async token => {
       requestIp = `192.0.2.${++requestNumber}`;
+      const cookie = await passwordCookie('https://' + HOST, env);
       return onRequest({ env, request: new Request('https://' + HOST + path, {
-      method, headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': requestIp },
+      method, headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': requestIp, Cookie: cookie },
       body: JSON.stringify({ ...payload, ...(token === undefined ? {} : { turnstileToken: token }) })
     }) }); };
     const snapshot = () => JSON.stringify({ posts: DB.sqlite.prepare('SELECT * FROM posts').all(),
@@ -91,7 +93,7 @@ for (const action of ['post_update', 'comment_create', 'comment_update']) {
     assert.equal(snapshot(), saved);
     // Deleting a comment remains password-protected without a Turnstile requirement.
     const deleted = await onRequest({ env, request: new Request(`https://${HOST}/api/posts/${postId}/comments/${commentId}`, {
-      method: 'DELETE', body: JSON.stringify({ nickname: input.nickname, password: input.password })
+      method: 'DELETE', headers: { Cookie: await passwordCookie('https://' + HOST, env) }, body: JSON.stringify({ nickname: input.nickname, password: input.password })
     }) });
     assert.equal(deleted.status, 200);
   });
