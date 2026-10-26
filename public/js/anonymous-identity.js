@@ -32,5 +32,5 @@ export function ensureAnonymousIdentity() {
   return pending;
 }
 
-// Public reading stays available; password-protected writes await this helper.
+// Public reading stays available; password-protected writes and reports await this helper.
 if (typeof document !== 'undefined') void ensureAnonymousIdentity().catch(() => {});

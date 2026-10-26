@@ -15,24 +15,6 @@ export class PasswordAttemptError extends Error {
 export function passwordStorageError() {
   return new PasswordAttemptError(503, '비밀번호 확인을 일시적으로 사용할 수 없어요. 잠시 후 다시 시도해 주세요.', 'PASSWORD_CHECK_UNAVAILABLE');
 }
-// Reporting compatibility only. Reports still depend on this exact HMAC format.
-// The password checker below never calls this function or consumes these buckets.
-export async function passwordAttemptKeys(secret, address, type, id) {
-  if (typeof secret !== 'string' || secret.length < 32 || !['post', 'comment'].includes(type)
-    || typeof id !== 'string' || !/^[a-f0-9-]{1,64}$/i.test(id)
-    || typeof address !== 'string' || !address || address.length > 128) throw passwordStorageError();
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const digest = async parts => [...new Uint8Array(await crypto.subtle.sign('HMAC', key,
-    encoder.encode(JSON.stringify(['public-password:v1:', ...parts]))))].map(byte => byte.toString(16).padStart(2, '0')).join('');
-  const target = [type, id.toLowerCase()];
-  const [pair, network, failure] = await Promise.all([
-    digest(['pair', address, ...target]), digest(['network', address]), digest(['failure', ...target])
-  ]);
-  return { pair: 'public-password:v1:pair:' + pair, burst: 'public-password:v1:burst:' + network,
-    network: 'public-password:v1:network:' + network, failure: 'public-password:v1:failure:' + failure };
-}
-
 export async function requirePasswordIdentity(request, env, options) {
   const origin = request.headers.get('Origin'), site = request.headers.get('Sec-Fetch-Site');
   if ((origin !== null && origin !== new URL(request.url).origin) || (site !== null && site !== 'same-origin')) {

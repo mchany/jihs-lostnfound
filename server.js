@@ -6,16 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword } from './server/security.js';
 import { getPosts, findPost, insertPost, replacePost, removePost, appendComment, findComment, replaceComment, removeComment, savePhoto, removePhoto, reportContent } from './server/storage.js';
 import { validatePost, validateComment, validateCommentCredentials } from './server/validation.js';
-import { checkContentPassword, requirePasswordIdentity, memoryPasswordAttemptStore, PasswordAttemptError, passwordAttemptKeys } from './server/password-attempts.js';
+import { checkContentPassword, requirePasswordIdentity, memoryPasswordAttemptStore, PasswordAttemptError } from './server/password-attempts.js';
 import { handleAnonymousIdentity } from './server/anonymous-identity.js';
+import { ReportError, requireReportIdentity, reportCookieKeys, duplicateReport, memoryReportLimiter } from './server/report-limits.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const passwordAttempts = memoryPasswordAttemptStore();
-// Existing local reporting HMAC only; password rate limits use the signed cookie.
-const localRateSecret = process.env.PASSWORD_PEPPER ?? crypto.randomBytes(32).toString('hex');
 
 function publicPost(post) {
   const { passwordSalt, passwordHash, comments, detailedDescription, reporters, reportCount, reportHidden, hidden, hiddenAt, ...summary } = post;
@@ -29,7 +28,7 @@ function detailedPost(post) {
   return { ...publicPost(post), detailedDescription: post.detailedDescription || '', comments: (post.comments || []).filter(comment => !comment.hidden).map(publicComment) };
 }
 const visiblePosts = async () => (await getPosts()).filter(post => !post.hidden).map(publicPost);
-const localReportLimits = new Map();
+const localReportLimits = memoryReportLimiter();
 function send(res, status, payload, headers = {}) {
   res.writeHead(status, {
     ...headers,
@@ -172,19 +171,18 @@ async function route(req, res) {
   const report = /^\/api\/posts\/([0-9a-f-]+)(?:\/comments\/([0-9a-f-]+))?\/report$/i.exec(pathname);
   if (report) {
     if (req.method !== 'POST') return fail(res, 405, '지원하지 않는 요청이에요.');
-    if (req.headers.origin !== url.origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) return fail(res, 403, '같은 사이트에서 다시 신고해 주세요.');
+    const request = new Request(url, { method: req.method, headers: { ...(req.headers.cookie ? { Cookie: req.headers.cookie } : {}),
+      ...(req.headers.origin ? { Origin: req.headers.origin } : {}),
+      ...(req.headers['sec-fetch-site'] ? { 'Sec-Fetch-Site': req.headers['sec-fetch-site'] } : {}) } });
+    const identityId = await requireReportIdentity(request,
+      { ANONYMOUS_ID_SECRET: process.env.ANONYMOUS_ID_SECRET }, { localDevelopment: true });
     const postId = report[1].toLowerCase(), commentId = report[2]?.toLowerCase() || null;
-    const network = req.socket.remoteAddress || 'unknown';
-    const { pair: reporter } = await passwordAttemptKeys(localRateSecret, network, commentId ? 'comment' : 'post', commentId || postId);
+    const keys = await reportCookieKeys(identityId, commentId ? 'comment' : 'post', commentId || postId);
     const post = await findPost(postId);
     const target = commentId ? post?.comments?.find(comment => comment.id === commentId) : post;
-    if (target?.reporters?.includes(reporter)) return fail(res, 409, '이미 신고한 게시글입니다.');
-    const now = Date.now();
-    for (const [key, value] of localReportLimits) if (value.resetAt <= now) localReportLimits.delete(key);
-    const limit = localReportLimits.get(network) || { count: 0, resetAt: now + 3600000 };
-    limit.count++; localReportLimits.set(network, limit);
-    if (limit.count > 20) return fail(res, 429, '신고 요청이 많아요. 한 시간 뒤 다시 시도해 주세요.');
-    reportContent(postId, commentId, reporter);
+    if (target?.reporters?.includes(keys.reporter)) throw duplicateReport();
+    localReportLimits.reserve(keys.rate);
+    reportContent(postId, commentId, keys.reporter);
     return send(res, 201, { ok: true });
   }
 
@@ -300,7 +298,7 @@ function cryptoRandomId() { return crypto.randomUUID(); }
 
 const server = http.createServer((req, res) => {
   route(req, res).catch(error => {
-    if (!res.headersSent && !res.destroyed && error instanceof PasswordAttemptError) send(res, error.status,
+    if (!res.headersSent && !res.destroyed && (error instanceof PasswordAttemptError || error instanceof ReportError)) send(res, error.status,
       { error: error.message, code: error.code, ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}) },
       error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {});
     else if (!res.headersSent && !res.destroyed) fail(res, error.status || 500, error.status ? error.message : '서버에서 처리 중 문제가 생겼어요.');

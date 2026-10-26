@@ -5,6 +5,7 @@ import { ensureResolvedCleanupSchema } from '../_shared/resolved-cleanup.js';
 import { submitReport } from '../_shared/reports.js';
 import { checkContentPassword, requirePasswordIdentity, PasswordAttemptError, passwordStorageError } from '../../server/password-attempts.js';
 import { d1PasswordAttemptStore } from '../_shared/password-attempts.js';
+import { ReportError } from '../../server/report-limits.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = new Map([['image/jpeg', 'jpg'], ['image/png', 'png'], ['image/webp', 'webp'], ['image/gif', 'gif']]);
@@ -14,7 +15,7 @@ function json(data, status = 200, headers = {}) {
 }
 
 function errorResponse(error) {
-  if (error instanceof PasswordAttemptError) return json({ error: error.message, code: error.code,
+  if (error instanceof PasswordAttemptError || error instanceof ReportError) return json({ error: error.message, code: error.code,
     ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}) }, error.status,
     error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {});
   const status = Number(error.status) || 500;
