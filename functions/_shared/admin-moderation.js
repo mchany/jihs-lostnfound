@@ -18,6 +18,22 @@ function validateId(id) {
   if (!UUID.test(id)) throw invalid('올바른 id를 입력해 주세요.');
   return id;
 }
+async function requireEmptyBody(request) {
+  // Incoming zero-byte POSTs may still expose a readable body stream.
+  // Inspect bytes, without buffering an arbitrary request payload.
+  const reader = request.body?.getReader();
+  if (!reader) return;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      if (value.byteLength) {
+        await reader.cancel().catch(() => {});
+        throw invalid('차단 해제 요청에는 본문을 보내지 마세요.');
+      }
+    }
+  } finally { reader.releaseLock(); }
+}
 function deletionTime(row) {
   if (!row.hidden || !row.hidden_at) return null;
   const hiddenAt = Date.parse(row.hidden_at);
@@ -263,7 +279,7 @@ export async function handleModerationRequest(request, env) {
     if (release) {
       const id = validateId(release[1]);
       if (request.method !== 'POST') return adminJson({ error: '지원하지 않는 요청이에요.' }, 405, { Allow: 'POST' });
-      if (request.body !== null) throw new AdminError(400, '차단 해제 요청에는 본문을 보내지 마세요.');
+      await requireEmptyBody(request);
       return await unblockUser(db, id, actorId, nowMs);
     }
     if (path === '/api/admin/posts' && request.method === 'GET') return await listPosts(db, url);
