@@ -1,5 +1,5 @@
 import { readAnonymousIdentity } from '../../server/anonymous-identity.js';
-import { AdminError, adminJson } from './admin.js';
+import { AdminError, adminJson, encode64, decode64 } from './admin.js';
 
 export const BLOCK_DURATIONS = Object.freeze({ '1d': 86400000, '7d': 604800000, permanent: null });
 const TOKEN = /^cookie-author:v1:[a-f0-9]{64}$/;
@@ -40,6 +40,56 @@ export function authorBlockColumns(alias = '') {
 export function authorBlockResult(row) {
   return { canBlock: Boolean(row.can_block), authorBlocked: Boolean(row.author_blocked),
     blockExpiresAt: row.block_expires_at == null ? null : new Date(row.block_expires_at).toISOString() };
+}
+
+function blockCursor(row) {
+  return encode64(new TextEncoder().encode(JSON.stringify([row.created_at, row.id])));
+}
+
+export async function listUserBlocks(db, url, now = Date.now()) {
+  const size = url.searchParams.get('limit');
+  if (size !== null && (!/^\d{1,9}$/.test(size) || Number(size) < 1)) throw new AdminError(400, '조회 개수가 올바르지 않아요.');
+  const limit = Math.min(Number(size || 20), 50);
+  const conditions = ['(expires_at IS NULL OR expires_at > ?)'], values = [now];
+  const cursor = url.searchParams.get('cursor');
+  if (cursor !== null) {
+    try {
+      const [createdAt, id, ...extra] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decode64(cursor, 512)));
+      if (extra.length || typeof createdAt !== 'string' || createdAt.length > 64 || !Number.isFinite(Date.parse(createdAt))
+        || typeof id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id)
+        || blockCursor({ created_at: createdAt, id }) !== cursor) throw new Error('Invalid cursor');
+      conditions.push('(created_at < ? OR (created_at = ? AND id < ?))');
+      values.push(createdAt, createdAt, id);
+    } catch { throw new AdminError(400, '목록 커서가 올바르지 않아요.'); }
+  }
+  const result = await db.prepare(`SELECT id, duration, expires_at, actor_id, target_type, target_id, target_text, created_at
+    FROM user_blocks WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`)
+    .bind(...values, limit + 1).all();
+  const rows = result.results || [], page = rows.slice(0, limit);
+  return adminJson({ blocks: page.map(row => ({ id: row.id, nickname: row.target_text, adminId: row.actor_id,
+    targetType: row.target_type, targetId: row.target_id, createdAt: row.created_at, duration: row.duration,
+    expiresAt: row.expires_at === null ? null : new Date(row.expires_at).toISOString() })),
+  nextCursor: rows.length > limit ? blockCursor(page.at(-1)) : null });
+}
+
+export async function unblockUser(db, id, actorId, now = Date.now()) {
+  const eventId = crypto.randomUUID();
+  // The selected block UUID is replaced by every reblock. A stale confirmation
+  // can never release a newer block, even when both operations share a timestamp.
+  // Audit insertion and release commit together, including audit-trigger failure.
+  const results = await db.batch([
+    db.prepare(`INSERT INTO user_block_events
+      (id, token, duration, expires_at, actor_id, target_type, target_id, target_text, created_at)
+      SELECT ?, token, 'unblocked', ?, ?, target_type, target_id, target_text, ? FROM user_blocks
+      WHERE id = ? AND (expires_at IS NULL OR expires_at > ?)`)
+      .bind(eventId, now, actorId, new Date(now).toISOString(), id, now),
+    db.prepare(`DELETE FROM user_blocks WHERE id = ? AND EXISTS
+      (SELECT 1 FROM user_block_events e WHERE e.id = ? AND e.token = user_blocks.token)`)
+      .bind(id, eventId)
+  ]);
+  if (results.some(result => result.success === false)) throw new Error('Unblock transaction failed');
+  if (!(Number(results[1]?.meta?.changes) > 0)) throw new AdminError(409, '차단 상태가 변경되었어요. 목록을 새로고침해 주세요.');
+  return adminJson({ ok: true });
 }
 
 export async function blockAuthor(request, env, type, id, actorId) {

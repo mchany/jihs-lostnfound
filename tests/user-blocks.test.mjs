@@ -12,6 +12,8 @@ import { passwordCookie } from './password-identity-fixture.mjs';
 import { handleAnonymousIdentity, readAnonymousIdentity } from '../server/anonymous-identity.js';
 import { parseSetCookie } from 'cookie';
 import { formatAdminLog } from '../public/js/admin-log-format.js';
+import { onRequest as blockedListRoute } from '../functions/api/admin/blocks/index.js';
+import { onRequest as unblockRoute } from '../functions/api/admin/blocks/[[path]].js';
 
 const ORIGIN = 'https://blocks-test.invalid';
 const SECRET = 'user-block-unit-test-fixture-not-a-real-secret';
@@ -352,4 +354,151 @@ test('fresh cookie schema matches upgraded runtime tables, indexes and triggers 
   assert.equal(upgraded.sqlite.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'retired_hmac_user_blocks'").get().n, 1);
   assert.equal(fresh.sqlite.prepare('PRAGMA quick_check').get().quick_check, 'ok');
   assert.deepEqual(fresh.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('blocked list returns only active users with stable pagination, including deleted-source users and no cookie identifiers', async t => {
+  const f = await fixture(t);
+  const insert = f.env.DB.sqlite.prepare('INSERT INTO user_blocks VALUES (?,?,?,?,?,?,?,?,?)');
+  const ids = [];
+  for (let i = 0; i < 55; i++) {
+    const id = crypto.randomUUID(); ids.push(id);
+    insert.run('cookie-author:v1:' + i.toString(16).padStart(64, '0'), id, 'permanent', null, 'teacher7',
+      i % 2 ? 'post' : 'comment', crypto.randomUUID(), '<script>nickname</script>', new Date(NOW).toISOString());
+  }
+  insert.run('cookie-author:v1:' + 'f'.repeat(64), crypto.randomUUID(), '1d', NOW, 'teacher7', 'post', 'deleted', 'expired', new Date(NOW).toISOString());
+  const session = await issueAdminSession(getAdminConfig(f.env), NOW);
+  const first = await blockedListRoute({ env: f.env, request: f.request('/api/admin/blocks?limit=3', {
+    headers: { Authorization: 'Bearer ' + session.token } }) });
+  assert.equal(first.status, 200); assert.equal(first.headers.get('Cache-Control'), 'no-store');
+  const seen = []; let cursor;
+  do {
+    const body = await (await f.admin('blocks?limit=3' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''))).json();
+    noIdentity(body); assert.equal(body.blocks[0].nickname, '<script>nickname</script>');
+    seen.push(...body.blocks.map(row => row.id)); cursor = body.nextCursor;
+  } while (cursor);
+  assert.deepEqual(seen, ids.sort().reverse());
+  assert.equal((await (await f.admin('blocks?limit=999')).json()).blocks.length, 50);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM user_blocks').get().n, 56);
+});
+
+test('post and comment users can be released after source deletion, independently of other cookies, with immutable unblock logs', async t => {
+  const f = await fixture(t), post = await f.create(), comment = await f.comment(post.id);
+  await f.block('posts', post.id, 'permanent'); await f.block('comments', comment.id, '7d');
+  const blocks = (await (await f.admin('blocks')).json()).blocks;
+  assert.equal((await f.admin(`posts/${post.id}?force=1`, { method: 'DELETE' })).status, 200);
+  const a = blocks.find(row => row.targetId === post.id), b = blocks.find(row => row.targetId === comment.id);
+  const session = await issueAdminSession(getAdminConfig(f.env), NOW);
+  const response = await unblockRoute({ env: f.env, request: f.request(`/api/admin/blocks/${a.id}/unblock`, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + session.token } }) });
+  assert.equal(response.status, 200); assert.deepEqual(await response.json(), { ok: true });
+  assert.equal((await f.access('/', { client: A })).status, 200);
+  assert.equal((await f.access('/', { client: B })).status, 403);
+  assert.equal((await f.admin(`blocks/${b.id}/unblock`, { method: 'POST' })).status, 200);
+  assert.equal((await f.access('/', { client: B })).status, 200);
+  assert.deepEqual((await (await f.admin('blocks')).json()).blocks, []);
+  const logs = await (await f.logs('?category=content')).json(); noIdentity(logs);
+  const releases = logs.logs.filter(row => row.eventType === 'unblock');
+  assert.equal(releases.length, 2); assert.ok(releases.every(row => row.adminId === 'admin'));
+  assert.match(formatAdminLog(releases[0]), /차단을 해제했습니다/);
+  assert.equal((await (await f.logs('?category=auth')).json()).logs.length, 0);
+  for (const sql of ['DELETE FROM user_block_events', 'UPDATE user_block_events SET duration=duration',
+    'INSERT OR REPLACE INTO user_block_events SELECT * FROM user_block_events LIMIT 1']) assert.throws(() => f.env.DB.sqlite.exec(sql));
+});
+
+test('release preserves hidden content, reports and rate counters while updating author block status', async t => {
+  const f = await fixture(t), post = await f.create();
+  await f.pub(`/api/posts/${post.id}/report`, { method: 'POST', client: B });
+  await f.admin(`posts/${post.id}/hide`, { method: 'POST' });
+  await f.block('posts', post.id, '1d');
+  const row = f.env.DB.sqlite.prepare('SELECT * FROM posts').get();
+  const counters = f.env.DB.sqlite.prepare('SELECT * FROM rate_limits ORDER BY key').all();
+  const reports = f.env.DB.sqlite.prepare('SELECT * FROM content_reports').all();
+  const block = (await (await f.admin('blocks')).json()).blocks[0];
+  assert.equal((await f.admin(`blocks/${block.id}/unblock`, { method: 'POST' })).status, 200);
+  assert.deepEqual(f.env.DB.sqlite.prepare('SELECT * FROM posts').get(), row);
+  assert.deepEqual(f.env.DB.sqlite.prepare('SELECT * FROM rate_limits ORDER BY key').all(), counters);
+  assert.deepEqual(f.env.DB.sqlite.prepare('SELECT * FROM content_reports').all(), reports);
+  assert.equal((await (await f.admin(`posts/${post.id}`)).json()).post.authorBlocked, false);
+  assert.equal((await f.pub(`/api/posts/${post.id}`)).status, 404);
+});
+
+test('stale release cannot affect a reblock and simultaneous releases produce exactly one audit event', async t => {
+  const f = await fixture(t), post = await f.create();
+  await f.block('posts', post.id, '1d');
+  const old = (await (await f.admin('blocks')).json()).blocks[0];
+  await f.block('posts', post.id, 'permanent');
+  const current = (await (await f.admin('blocks')).json()).blocks[0];
+  assert.notEqual(old.id, current.id);
+  assert.equal((await f.admin(`blocks/${old.id}/unblock`, { method: 'POST' })).status, 409);
+  assert.equal((await f.access()).status, 403);
+  const responses = await Promise.all(Array.from({ length: 8 }, () => f.admin(`blocks/${current.id}/unblock`, { method: 'POST' })));
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, ...Array(7).fill(409)]);
+  assert.equal(f.env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM user_block_events WHERE duration='unblocked'").get().n, 1);
+  await f.block('posts', post.id, '7d');
+  assert.equal((await f.admin(`blocks/${current.id}/unblock`, { method: 'POST' })).status, 409);
+  assert.equal((await f.access()).status, 403);
+});
+
+test('audit insertion or block deletion failure rolls the complete release back', async t => {
+  const f = await fixture(t), post = await f.create(); await f.block('posts', post.id, '1d');
+  const block = f.env.DB.sqlite.prepare('SELECT * FROM user_blocks').get();
+  const events = f.env.DB.sqlite.prepare('SELECT * FROM user_block_events').all();
+  t.mock.method(console, 'error', () => {});
+  for (const trigger of ["BEFORE INSERT ON user_block_events WHEN NEW.duration = 'unblocked'", 'BEFORE DELETE ON user_blocks']) {
+    f.env.DB.sqlite.exec(`CREATE TRIGGER release_failure ${trigger} BEGIN SELECT RAISE(ABORT, 'private fixture failure'); END;`);
+    const response = await f.admin(`blocks/${block.id}/unblock`, { method: 'POST' });
+    assert.equal(response.status, 500); assert.ok(!(await response.text()).includes('private fixture'));
+    assert.deepEqual(f.env.DB.sqlite.prepare('SELECT * FROM user_blocks').get(), block);
+    assert.deepEqual(f.env.DB.sqlite.prepare('SELECT * FROM user_block_events').all(), events);
+    assert.equal((await f.access()).status, 403);
+    f.env.DB.sqlite.exec('DROP TRIGGER release_failure');
+  }
+});
+
+test('list and release require admin sessions, valid cursors, methods and same-origin writes without caller tokens', async t => {
+  const f = await fixture(t), post = await f.create(); await f.block('posts', post.id, '1d');
+  const block = (await (await f.admin('blocks')).json()).blocks[0], path = `blocks/${block.id}/unblock`;
+  for (const route of ['blocks', path]) {
+    const unauthenticated = await handleModerationRequest(f.request('/api/admin/' + route, {
+      method: route === path ? 'POST' : 'GET' }), f.env);
+    assert.equal(unauthenticated.status, 401);
+  }
+  const expired = await issueAdminSession(getAdminConfig(f.env), NOW - 900000);
+  assert.equal((await f.admin(path, { method: 'POST', headers: { Authorization: 'Bearer ' + expired.token } })).status, 401);
+  for (const headers of [{ Origin: 'https://other.invalid' }, { 'Sec-Fetch-Site': 'cross-site' }]) {
+    assert.equal((await f.admin(path, { method: 'POST', headers })).status, 403);
+  }
+  assert.equal((await f.admin('blocks', { method: 'POST' })).status, 405);
+  assert.equal((await f.admin(path)).status, 405);
+  assert.equal((await f.admin(path, { method: 'POST', body: { token: 'caller', id: block.id } })).status, 400);
+  assert.equal((await f.admin('blocks/invalid/unblock', { method: 'POST' })).status, 400);
+  for (const query of ['limit=0', 'limit=-1', 'limit=1.5', 'cursor=', 'cursor=bad',
+    'cursor=' + Buffer.from(JSON.stringify([new Date(NOW).toISOString(), block.id, 'extra'])).toString('base64url')]) {
+    assert.equal((await f.admin('blocks?' + query)).status, 400);
+  }
+  f.setNow(NOW + DAY);
+  assert.deepEqual((await (await f.admin('blocks')).json()).blocks, []);
+  assert.equal((await f.admin(path, { method: 'POST' })).status, 409);
+  assert.equal((await f.admin(`blocks/${crypto.randomUUID()}/unblock`, { method: 'POST' })).status, 409);
+  assert.equal(f.env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM user_block_events WHERE duration='unblocked'").get().n, 0);
+});
+
+test('unblock activity pagination merges all block, release and admin events at tied timestamps exactly once', async t => {
+  const f = await fixture(t), post = await f.create();
+  for (let i = 0; i < 7; i++) {
+    await f.block('posts', post.id, 'permanent');
+    const block = (await (await f.admin('blocks')).json()).blocks[0];
+    assert.equal((await f.admin(`blocks/${block.id}/unblock`, { method: 'POST' })).status, 200);
+    f.env.ADMIN_DB.sqlite.prepare('INSERT INTO admin_audit_events VALUES (?,?,?,?,?,?,?)')
+      .run(crypto.randomUUID(), 'hide', 'teacher7', 'post', post.id, 'item', new Date(NOW).toISOString());
+  }
+  const expected = [...f.env.DB.sqlite.prepare('SELECT id FROM user_block_events').all(),
+    ...f.env.ADMIN_DB.sqlite.prepare('SELECT id FROM admin_audit_events').all()].map(row => row.id).sort().reverse();
+  const seen = [], releases = []; let cursor;
+  do {
+    const page = await (await f.logs('?category=content&limit=3' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''))).json();
+    noIdentity(page); seen.push(...page.logs.map(row => row.id)); releases.push(...page.logs.filter(row => row.eventType === 'unblock'));
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.deepEqual(seen, expected); assert.equal(releases.length, 7);
 });

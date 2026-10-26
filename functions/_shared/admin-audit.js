@@ -78,7 +78,8 @@ export async function listAdminLogs(request, context, contentDb) {
     db.prepare('SELECT COUNT(*) AS n FROM admin_actions WHERE status = ?').bind('pending').first(),
     contentDb && category !== 'auth'
       ? (contentDb.withSession ? contentDb.withSession('first-primary') : contentDb).prepare(`SELECT id,
-          'block' AS event_type, actor_id, target_type, target_id, target_text, created_at, duration, expires_at
+          CASE WHEN duration = 'unblocked' THEN 'unblock' ELSE 'block' END AS event_type,
+          actor_id, target_type, target_id, target_text, created_at, duration, expires_at
           FROM user_block_events ${blockConditions.length ? `WHERE ${blockConditions.join(' AND ')}` : ''}
           ORDER BY created_at DESC, id DESC LIMIT ?`).bind(...blockValues, limit + 1).all()
       : Promise.resolve({ results: [] })
