@@ -1,10 +1,15 @@
 import { getPost, addComment, updateComment, deleteComment } from './api.js';
 import { $, escapeHTML, formatDate, boardName, showToast } from './dom.js';
 import { confirmReport } from './report.js';
+import { commentTurnstile } from './comment-turnstile.js';
 
 let currentPost = null;
 let managedComment = null;
 let manageAction = null;
+let commentSubmitting = false;
+let manageSubmitting = false;
+const commentChallenge = commentTurnstile('commentTurnstile', 'comment_create', $('#commentSubmit'));
+const editChallenge = commentTurnstile('commentManageTurnstile', 'comment_update', $('#commentManageSubmit'));
 
 function renderComments(comments) {
   $('#commentCount').textContent = comments.length;
@@ -14,6 +19,7 @@ function renderComments(comments) {
 }
 
 function openCommentManager(action, comment) {
+  editChallenge.destroy();
   managedComment = comment;
   manageAction = action;
   const isEditing = action === 'edit';
@@ -32,6 +38,7 @@ function openCommentManager(action, comment) {
   $('#commentManageSubmit').innerHTML = isEditing ? '수정 완료' : '댓글 삭제';
   $('#commentManageSubmit').classList.toggle('button-danger', !isEditing);
   $('#commentManageDialog').showModal();
+  if (isEditing) void editChallenge.initialize();
 }
 
 function closeCommentManager() {
@@ -72,12 +79,13 @@ $('#commentList').addEventListener('click', async event => {
 
 $('#closeCommentManage').addEventListener('click', closeCommentManager);
 $('#cancelCommentManage').addEventListener('click', closeCommentManager);
+$('#commentManageDialog').addEventListener('close', () => editChallenge.destroy());
 $('#commentManageDialog').addEventListener('click', event => {
   if (event.target === $('#commentManageDialog')) closeCommentManager();
 });
 $('#commentManageForm').addEventListener('submit', async event => {
   event.preventDefault();
-  if (!currentPost || !managedComment) return;
+  if (!currentPost || !managedComment || manageSubmitting) return;
   $('#commentManageError').textContent = '';
   const action = manageAction;
   const data = new FormData(event.currentTarget);
@@ -85,6 +93,12 @@ $('#commentManageForm').addEventListener('submit', async event => {
     nickname: String(data.get('nickname') || '').trim(),
     password: String(data.get('password') || '')
   };
+  if (action === 'edit') {
+    try { credentials.turnstileToken = editChallenge.getToken(); }
+    catch (error) { $('#commentManageError').textContent = error.message; return; }
+    manageSubmitting = true;
+    editChallenge.setSubmitting(true);
+  }
   try {
     const result = action === 'edit'
       ? await updateComment(currentPost.id, managedComment.id, { ...credentials, content: String(data.get('content') || '').trim() })
@@ -95,6 +109,12 @@ $('#commentManageForm').addEventListener('submit', async event => {
     showToast(action === 'edit' ? '댓글을 수정했어요.' : '댓글을 삭제했어요.');
   } catch (error) {
     $('#commentManageError').textContent = error.message;
+    if (action === 'edit') editChallenge.reset();
+  } finally {
+    if (action === 'edit') {
+      manageSubmitting = false;
+      editChallenge.setSubmitting(false);
+    }
   }
 });
 
@@ -141,7 +161,7 @@ function renderPost(post) {
 
 $('#commentForm').addEventListener('submit', async event => {
   event.preventDefault();
-  if (!currentPost) return;
+  if (!currentPost || commentSubmitting) return;
   const form = event.currentTarget;
   $('#commentError').textContent = '';
   const data = new FormData(form);
@@ -150,6 +170,10 @@ $('#commentForm').addEventListener('submit', async event => {
     content: String(data.get('content') || '').trim(),
     password: String(data.get('password') || '')
   };
+  try { comment.turnstileToken = commentChallenge.getToken(); }
+  catch (error) { $('#commentError').textContent = error.message; return; }
+  commentSubmitting = true;
+  commentChallenge.setSubmitting(true);
   try {
     const result = await addComment(currentPost.id, comment);
     currentPost.comments = result.comments;
@@ -157,11 +181,19 @@ $('#commentForm').addEventListener('submit', async event => {
     form.reset();
     showToast('댓글을 남겼어요.');
   } catch (error) { $('#commentError').textContent = error.message; }
+  finally {
+    commentChallenge.reset();
+    commentSubmitting = false;
+    commentChallenge.setSubmitting(false);
+  }
 });
 
 const id = new URLSearchParams(location.search).get('id');
 if (!id) {
   $('#detailNotFound').hidden = false;
 } else {
-  getPost(id).then(({ post }) => renderPost(post)).catch(() => { $('#detailNotFound').hidden = false; });
+  getPost(id).then(({ post }) => {
+    renderPost(post);
+    void commentChallenge.initialize();
+  }).catch(() => { $('#detailNotFound').hidden = false; });
 }

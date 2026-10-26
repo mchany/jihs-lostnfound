@@ -24,7 +24,7 @@ const TURNSTILE_SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0
 const TURNSTILE_ACTION = 'post_create';
 const MAX_TURNSTILE_TOKEN_LENGTH = 2048;
 
-async function verifyTurnstile(request, token, secret) {
+async function verifyTurnstile(request, token, secret, expectedAction = TURNSTILE_ACTION) {
   if (typeof secret !== 'string' || !secret || typeof token !== 'string' || token.length === 0 || token.length > MAX_TURNSTILE_TOKEN_LENGTH) return false;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
@@ -45,7 +45,7 @@ async function verifyTurnstile(request, token, secret) {
     if (!response.ok) return false;
     const result = await response.json();
     return result?.success === true
-      && result.action === TURNSTILE_ACTION
+      && result.action === expectedAction
       && result.hostname === new URL(request.url).hostname;
   } catch {
     return false;
@@ -269,7 +269,11 @@ async function handle(request, env) {
 
   if (action === 'comments' && !commentId && method === 'POST') {
 
-    const input = validateComment(await readBody(request));
+    const body = await readBody(request);
+    const input = validateComment(body);
+    if (!await verifyTurnstile(request, body.turnstileToken, env.TURNSTILE_SECRET_KEY, 'comment_create')) {
+      return json({ error: '자동 등록 확인에 실패했어요. 다시 인증해 주세요.' }, 403);
+    }
     const passwordFields = await hashPassword(input.password, env.PASSWORD_PEPPER);
     const created = { id: crypto.randomUUID(), ...input, ...passwordFields, createdAt: new Date().toISOString() };
     await env.DB.prepare('INSERT INTO post_comments (id, post_id, nickname, content, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -289,6 +293,9 @@ async function handle(request, env) {
     if (!passwordValid || credentials.nickname !== row.nickname) return json({ error: '닉네임 또는 비밀번호가 맞지 않아요.' }, 403);
     if (method === 'PUT') {
       const input = validateComment(body);
+      if (!await verifyTurnstile(request, body.turnstileToken, env.TURNSTILE_SECRET_KEY, 'comment_update')) {
+        return json({ error: '자동 등록 확인에 실패했어요. 다시 인증해 주세요.' }, 403);
+      }
       await env.DB.prepare('UPDATE post_comments SET content = ? WHERE id = ? AND post_id = ?')
         .bind(input.content, commentId, id).run();
     } else {
@@ -304,6 +311,9 @@ async function handle(request, env) {
     const body = await readBody(request);
     if (!await verifyPassword(String(body.password || ''), post, env.PASSWORD_PEPPER)) return json({ error: '비밀번호가 맞지 않아요.' }, 403);
     const input = validatePost(body);
+    if (!await verifyTurnstile(request, body.turnstileToken, env.TURNSTILE_SECRET_KEY, 'post_update')) {
+      return json({ error: '자동 등록 확인에 실패했어요. 다시 인증해 주세요.' }, 403);
+    }
     let photo = post.photo || '';
     if (input.photoData === '') photo = '';
     else if (input.photoData !== post.photo) photo = await storePhoto(env.IMAGES, input.photoData);

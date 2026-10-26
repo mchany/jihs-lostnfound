@@ -72,7 +72,7 @@ function setTurnstileStatus(message) {
 }
 
 function updateSubmitState() {
-  $('#submitPost').disabled = isSubmitting || (!editingId && (!turnstileEnabled || !turnstileToken));
+  $('#submitPost').disabled = isSubmitting || !turnstileEnabled || !turnstileToken;
   $('#closeDialog').disabled = isSubmitting;
   $('#cancelDialog').disabled = isSubmitting;
 }
@@ -143,7 +143,6 @@ function showTurnstileFailure(message) {
 }
 
 async function initializeTurnstile(force = false) {
-  if (editingId) return;
   if (initializationPromise) return initializationPromise;
 
   initializationPromise = (async () => {
@@ -161,7 +160,7 @@ async function initializeTurnstile(force = false) {
       const size = window.matchMedia('(max-width: 420px)').matches ? 'compact' : 'flexible';
       turnstileWidgetId = turnstile.render('#turnstileWidget', {
         sitekey: turnstileSiteKey,
-        action: 'post_create',
+        action: editingId ? 'post_update' : 'post_create',
         size,
         theme: 'auto',
         retry: 'auto',
@@ -261,7 +260,6 @@ export function openPostForm() {
 export function openPostEditor(post, password) {
   resetForm();
   editingId = post.id;
-  $('#turnstileField').hidden = true;
   $('input[name="type"][value="' + post.type + '"]').checked = true;
   setType(post.type);
   $('input[name="item"]').value = post.item;
@@ -284,6 +282,7 @@ export function openPostEditor(post, password) {
   $('#submitPost').innerHTML = '수정 완료';
   updateSubmitState();
   dialog.showModal();
+  void initializeTurnstile();
 }
 
 export function setFormError(message) { $('#formError').textContent = message || ''; }
@@ -343,16 +342,13 @@ export function initPostForm(onSubmit) {
     const password = String(data.get('password') || '');
     if (password.length < 4 || password.length > 32) { setFormError('비밀번호는 4자 이상, 32자 이하로 입력해 주세요.'); return; }
 
-    const isCreating = !editingId;
     let token = '';
-    if (isCreating) {
-      try { token = turnstileWidgetId !== null && window.turnstile ? window.turnstile.getResponse(turnstileWidgetId) : ''; }
-      catch { token = ''; }
-      if (!turnstileEnabled || !token || !turnstileToken) {
-        setFormError('게시하기 전에 인증을 완료해 주세요. 인증을 다시 시도할 수 있어요.');
-        updateSubmitState();
-        return;
-      }
+    try { token = turnstileWidgetId !== null && window.turnstile ? window.turnstile.getResponse(turnstileWidgetId) : ''; }
+    catch { token = ''; }
+    if (!turnstileEnabled || !token || !turnstileToken) {
+      setFormError('게시하기 전에 인증을 완료해 주세요. 인증을 다시 시도할 수 있어요.');
+      updateSubmitState();
+      return;
     }
 
     const payload = {
@@ -361,20 +357,18 @@ export function initPostForm(onSubmit) {
       simpleDescription: String(data.get('simpleDescription') || '').trim(),
       detailedDescription: String(data.get('detailedDescription') || '').trim(), nickname: String(data.get('nickname')).trim(), password, photo
     };
-    if (isCreating) payload.turnstileToken = token;
+    payload.turnstileToken = token;
 
     isSubmitting = true;
     updateSubmitState();
     try { await onSubmit(payload, editingId); }
     catch (error) {
       setFormError(error.message);
-      if (isCreating) {
-        turnstileToken = '';
-        if (turnstileWidgetId !== null && window.turnstile) {
-          try { window.turnstile.reset(turnstileWidgetId); } catch {}
-        }
-        setTurnstileStatus('등록 요청이 끝났어요. 다시 게시하려면 새 인증을 완료해 주세요.');
+      turnstileToken = '';
+      if (turnstileWidgetId !== null && window.turnstile) {
+        try { window.turnstile.reset(turnstileWidgetId); } catch {}
       }
+      setTurnstileStatus('등록 요청이 끝났어요. 다시 게시하려면 새 인증을 완료해 주세요.');
     } finally {
       isSubmitting = false;
       updateSubmitState();

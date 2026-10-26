@@ -42,8 +42,13 @@
             <label class="field"><span>닉네임</span><input name="nickname" required maxlength="20" placeholder="닉네임"></label>
             <label class="field"><span>댓글</span><textarea name="content" required maxlength="500" rows="3" placeholder="장소나 보관 중인 곳을 알려 주세요."></textarea></label>
             <label class="field"><span>비밀번호</span><input name="password" type="password" required minlength="4" maxlength="32" autocomplete="new-password" placeholder="수정·삭제에 사용할 비밀번호"><small class="field-hint">댓글을 수정하거나 삭제할 때 필요해요.</small></label>
+            <div class="field" id="commentTurnstileField">
+              <div id="commentTurnstileWidget"></div>
+              <small class="field-hint" id="commentTurnstileStatus" role="status">댓글을 저장하기 전에 인증을 완료해 주세요.</small>
+              <button class="button button-text" id="commentTurnstileRetry" type="button" hidden>인증 다시 시도</button>
+            </div>
             <p class="form-error" id="commentError" role="alert"></p>
-            <button class="button button-primary" type="submit">댓글 남기기</button>
+            <button class="button button-primary" id="commentSubmit" type="submit" disabled>댓글 남기기</button>
           </form>
         </aside>
       </div>
@@ -58,6 +63,11 @@
       <label class="field"><span>닉네임</span><input name="nickname" required maxlength="20" autocomplete="username"></label>
       <label class="field" id="commentManageContentField"><span>댓글</span><textarea name="content" required maxlength="500" rows="4"></textarea></label>
       <label class="field"><span>비밀번호</span><input name="password" type="password" required minlength="4" maxlength="32" autocomplete="current-password" placeholder="댓글 작성 때 설정한 비밀번호"></label>
+      <div class="field" id="commentManageTurnstileField" hidden>
+        <div id="commentManageTurnstileWidget"></div>
+        <small class="field-hint" id="commentManageTurnstileStatus" role="status">댓글을 저장하기 전에 인증을 완료해 주세요.</small>
+        <button class="button button-text" id="commentManageTurnstileRetry" type="button" hidden>인증 다시 시도</button>
+      </div>
       <p class="form-error" id="commentManageError" role="alert"></p>
       <div class="dialog-actions"><button type="button" class="button button-text" id="cancelCommentManage">취소</button><button type="submit" class="button button-primary" id="commentManageSubmit">수정 완료</button></div>
     </form>
