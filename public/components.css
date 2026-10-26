@@ -57,3 +57,9 @@
 @media(prefers-reduced-motion:reduce){.post-dialog,.post-dialog *,.toast{transition:none!important;animation:none!important}}
 @media(max-width:560px){.post-form{padding:var(--space-lg) var(--space-md)}.form-grid{gap:var(--space-sm) var(--space-xs)}.type-option{min-height:58px;gap:var(--space-xs);padding:var(--space-xs)}.type-option small{font-size:11px}.field input,.field textarea{font-size:16px}}
 @media(max-width:370px){.type-picker{grid-template-columns:minmax(0,1fr)}.field-divider{align-items:start;flex-direction:column;gap:var(--space-3xs)}}
+
+/* Reporting actions remain distinct in both themes. */
+.post-actions button.report-button, .post-actions button.report-button:hover, .report-button { color: #c62828; }
+.report-button { cursor: pointer; background: transparent; border: 0; border-radius: 6px; padding: 6px 10px; font: inherit; }
+html[data-theme="dark"] .report-button, html[data-theme="dark"] .post-actions button.report-button { color: #ff8a80; }
+.post-actions { flex-wrap: wrap; }

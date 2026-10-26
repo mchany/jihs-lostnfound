@@ -37,7 +37,7 @@ export function renderBoard(posts, activeBoard, query = '') {
           <div class="post-author"><span class="author-name"><span class="author-avatar">${escapeHTML((post.nickname || '?').slice(0, 1))}</span>${escapeHTML(post.nickname)}</span>${comments}</div>
         </div>
       </a>
-      <div class="post-actions">${resolveAction}<button type="button" data-action="edit" data-id="${escapeHTML(post.id)}">수정</button><button type="button" data-action="delete" data-id="${escapeHTML(post.id)}">삭제</button></div>
+      <div class="post-actions">${resolveAction}<button type="button" data-action="edit" data-id="${escapeHTML(post.id)}">수정</button><button type="button" data-action="delete" data-id="${escapeHTML(post.id)}">삭제</button><button class="report-button" type="button" data-action="report" data-id="${escapeHTML(post.id)}">신고</button></div>
     </article>`;
   }).join('');
 

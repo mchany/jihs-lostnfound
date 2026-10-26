@@ -2,6 +2,7 @@ import { deletePhoto } from '../_shared/photos.js';
 import { validateComment, validateCommentCredentials, validatePost } from '../../server/validation.js';
 import { hashPassword, verifyPassword } from '../_shared/security.js';
 import { ensureResolvedCleanupSchema } from '../_shared/resolved-cleanup.js';
+import { submitReport } from '../_shared/reports.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = new Map([['image/jpeg', 'jpg'], ['image/png', 'png'], ['image/webp', 'webp'], ['image/gif', 'gif']]);
@@ -232,6 +233,11 @@ async function handle(request, env) {
     return json({ posts: await listPosts(env.DB) }, 201);
   }
 
+  const report = /^\/api\/posts\/([0-9a-f-]+)(?:\/comments\/([0-9a-f-]+))?\/report$/i.exec(pathname);
+  if (report) {
+    if (method !== 'POST') return json({ error: '지원하지 않는 요청이에요.' }, 405);
+    return json(await submitReport(request, env, report[1], report[2] || null), 201);
+  }
   const match = pathname.match(/^\/api\/posts\/([0-9a-f-]+)(?:\/(verify|resolve|comments)(?:\/([0-9a-f-]+))?)?$/i);
   if (!match) return json({ error: '요청한 경로를 찾을 수 없어요.' }, 404);
   const [, id, action, commentId] = match;

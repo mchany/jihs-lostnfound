@@ -3,6 +3,7 @@ import { $, $$, showToast } from './dom.js';
 import { renderBoard } from './board.js?hallmark=redesign';
 import { initPostForm, openPostEditor, closePostForm } from './post-form.js?hallmark=redesign';
 import { initAuthDialog, openAuthDialog } from './auth-dialog.js?hallmark=redesign';
+import { confirmReport } from './report.js';
 
 let posts = [];
 let activeBoard = 'lost';
@@ -69,10 +70,18 @@ document.addEventListener('keydown', event => {
   }
 });
 
-$('#postGrid').addEventListener('click', event => {
+$('#postGrid').addEventListener('click', async event => {
   const button = event.target.closest('[data-action]');
   if (!button) return;
   const post = posts.find(item => item.id === button.dataset.id);
+  if (post && button.dataset.action === 'report') {
+    if (button.disabled) return;
+    button.disabled = true;
+    try { if (await confirmReport(post.id)) await refreshPosts(); }
+    catch (error) { showToast(error.message); }
+    finally { button.disabled = false; }
+    return;
+  }
   if (post) openAuthDialog(button.dataset.action, post);
 });
 

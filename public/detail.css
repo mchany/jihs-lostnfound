@@ -53,3 +53,8 @@ html,body{overflow-x:clip}
 .detail-footer{margin-top:var(--space-lg)}
 @media(max-width:860px){.detail-layout{grid-template-columns:minmax(0,1fr)}.comments-panel{order:2}}
 @media(max-width:560px){.detail-main{padding-top:var(--space-lg)}.detail-photo{min-height:210px}.detail-facts{gap:var(--space-md) var(--space-sm)}.comments-panel{padding:var(--space-md)}.detail-shell .topbar-tools{gap:var(--space-sm)}.back-link{font-size:var(--text-xs)}}
+
+.comment-controls { flex-wrap: wrap; justify-content: flex-end; }
+.comment-controls .report-button, .comment-controls .report-button:hover { color: #c62828; }
+html[data-theme="dark"] .comment-controls .report-button { color: #ff8a80; }
+.detail-author .report-button { margin-left: auto; }

@@ -14,6 +14,7 @@ export function formatAdminLog(log) {
   if (log.eventType === 'logout') return prefix + '로그아웃했습니다.';
   const target = log.targetType === 'comment' ? '댓글' : '게시물';
   const text = log.targetText ?? (log.targetType === 'comment' ? '내용 기록 없음' : '제목 기록 없음');
+  if (log.eventType === 'report_dismiss') return prefix + `${target} ${text} (${log.targetId})의 신고를 반려했습니다.`;
   const verb = { hide: '숨겼습니다.', unhide: '복구했습니다.', delete: '삭제했습니다.', force_delete: '삭제했습니다. (긴급 삭제)' }[log.eventType];
   return prefix + `${target} ${text} (${log.targetId})를 ${verb || '처리했습니다.'}`;
 }

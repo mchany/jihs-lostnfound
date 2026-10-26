@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, copyFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+
+test('isolated JSON server reports, deduplicates, hides and excludes private moderation fields', { timeout: 15000 }, async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jihs-report-test-'));
+  let child;
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit'); child.kill(); await exited;
+    }
+    assert.ok(path.resolve(root).startsWith(path.resolve(tmpdir()) + path.sep + 'jihs-report-test-'));
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(path.join(root, 'server')); await mkdir(path.join(root, 'data'));
+  for (const file of ['server.js', 'server/storage.js', 'server/security.js', 'server/validation.js']) {
+    await copyFile(new URL('../' + file, import.meta.url), path.join(root, file));
+  }
+  await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+  const postId = crypto.randomUUID(), commentId = crypto.randomUUID();
+  const record = { id: postId, type: 'lost', item: '[TEST] item', location: '[TEST] location', nickname: '[TEST] author',
+    simpleDescription: '[TEST] text', detailedDescription: '[TEST] detail', passwordSalt: 'private', passwordHash: 'private',
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), photo: '/uploads/' + crypto.randomUUID() + '.png',
+    comments: [{ id: commentId, nickname: '[TEST] author', content: '[TEST] comment', passwordSalt: 'private', passwordHash: 'private' }] };
+  await writeFile(path.join(root, 'data/posts.json'), JSON.stringify([record]));
+  const reservation = createServer(); reservation.listen(0, '127.0.0.1'); await once(reservation, 'listening');
+  const port = reservation.address().port; await new Promise(resolve => reservation.close(resolve));
+  child = spawn(process.execPath, ['server.js'], { cwd: root, env: { PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(() => { throw new Error('Fixture server did not start'); })]);
+  const origin = `http://127.0.0.1:${port}`;
+  const clients = Array.from({ length: 3 }, () => crypto.randomUUID());
+  const report = (target, i = 0, source = origin) => fetch(origin + `/api/posts/${postId}${target ? '/comments/' + target : ''}/report`,
+    { method: 'POST', headers: { Origin: source, 'X-Report-Client': clients[i] } });
+  assert.equal((await report(null, 0, 'https://evil.invalid')).status, 403);
+  assert.equal((await report(commentId)).status, 201); assert.equal((await report(commentId)).status, 409);
+  for (let i = 1; i < 3; i++) assert.equal((await report(commentId, i)).status, 201);
+  const detail = await (await fetch(origin + '/api/posts/' + postId)).json();
+  assert.deepEqual(detail.post.comments, []); assert.equal(detail.post.commentCount, 0);
+  for (const secret of ['password', 'reportCount', 'reporters', 'hidden']) assert.ok(!JSON.stringify(detail).includes(secret));
+  for (let i = 0; i < 3; i++) assert.equal((await report(null, i)).status, 201);
+  assert.equal((await fetch(origin + '/api/posts/' + postId)).status, 404);
+  assert.deepEqual((await (await fetch(origin + '/api/posts')).json()).posts, []);
+  assert.equal((await fetch(origin + record.photo)).status, 404);
+});

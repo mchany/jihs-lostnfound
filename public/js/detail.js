@@ -1,5 +1,6 @@
 import { getPost, addComment, updateComment, deleteComment } from './api.js';
 import { $, escapeHTML, formatDate, boardName, showToast } from './dom.js';
+import { confirmReport } from './report.js';
 
 let currentPost = null;
 let managedComment = null;
@@ -8,7 +9,7 @@ let manageAction = null;
 function renderComments(comments) {
   $('#commentCount').textContent = comments.length;
   $('#commentList').innerHTML = comments.length
-    ? comments.map(comment => `<article class="comment" data-comment-id="${escapeHTML(comment.id)}"><div class="comment-head"><b>${escapeHTML(comment.nickname)}</b><div class="comment-controls"><time>${formatDate(comment.updatedAt || comment.createdAt)}</time><button type="button" data-comment-action="edit">수정</button><button type="button" data-comment-action="delete">삭제</button></div></div><p>${escapeHTML(comment.content)}</p></article>`).join('')
+    ? comments.map(comment => `<article class="comment" data-comment-id="${escapeHTML(comment.id)}"><div class="comment-head"><b>${escapeHTML(comment.nickname)}</b><div class="comment-controls"><time>${formatDate(comment.updatedAt || comment.createdAt)}</time><button type="button" data-comment-action="edit">수정</button><button type="button" data-comment-action="delete">삭제</button><button class="report-button" type="button" data-comment-action="report">신고</button></div></div><p>${escapeHTML(comment.content)}</p></article>`).join('')
     : '<p class="comment-empty">아직 댓글이 없어요. 첫 소식을 남겨 주세요.</p>';
 }
 
@@ -39,11 +40,33 @@ function closeCommentManager() {
   manageAction = null;
 }
 
-$('#commentList').addEventListener('click', event => {
+async function refreshDetail() {
+  try { const { post } = await getPost(currentPost.id); renderPost(post); }
+  catch {
+    $('#detailMain').hidden = true;
+    $('#detailNotFound').hidden = false;
+  }
+}
+
+$('#detailReport').addEventListener('click', async event => {
+  if (!currentPost || event.currentTarget.disabled) return;
+  const button = event.currentTarget; button.disabled = true;
+  try { if (await confirmReport(currentPost.id)) await refreshDetail(); }
+  finally { button.disabled = false; }
+});
+
+$('#commentList').addEventListener('click', async event => {
   const button = event.target.closest('[data-comment-action]');
   if (!button) return;
   const commentElement = button.closest('[data-comment-id]');
   const comment = currentPost?.comments?.find(item => item.id === commentElement?.dataset.commentId);
+  if (comment && button.dataset.commentAction === 'report') {
+    if (button.disabled) return;
+    button.disabled = true;
+    try { if (await confirmReport(currentPost.id, comment.id)) await refreshDetail(); }
+    finally { button.disabled = false; }
+    return;
+  }
   if (comment) openCommentManager(button.dataset.commentAction, comment);
 });
 
