@@ -56,7 +56,7 @@ for (const action of ['post_update', 'comment_create', 'comment_update']) {
       requestIp = `192.0.2.${++requestNumber}`;
       const cookie = await passwordCookie('https://' + HOST, env);
       return onRequest({ env, request: new Request('https://' + HOST + path, {
-      method, headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': requestIp, Cookie: cookie },
+      method, headers: { Origin: 'https://' + HOST, 'Content-Type': 'application/json', 'CF-Connecting-IP': requestIp, Cookie: cookie },
       body: JSON.stringify({ ...payload, ...(token === undefined ? {} : { turnstileToken: token }) })
     }) }); };
     const snapshot = () => JSON.stringify({ posts: DB.sqlite.prepare('SELECT * FROM posts').all(),

@@ -67,3 +67,7 @@ npx wrangler d1 execute ADMIN_DB --env production --remote --file cloudflare/adm
 Cloudflare → Workers & Pages → jihs-lostnfound → Settings → Variables and Secrets → Production에서 기존 이름이 암호화된 Secret으로 있는지만 확인해요. 값을 다시 만들거나 덮어쓰지 않아요. Preview에는 관리자 시크릿이나 ADMIN_DB를 추가하지 않아요. 설정 변경을 했다면 새 Production 배포에 반영해야 해요.
 
 승인 후 DB 적용·작업 브랜치 푸시·Preview GET/HEAD 확인을 진행해요. PR 생성·머지는 사용자가 하고 Production 배포 전에는 DB 적용 완료를 확인해요. 실제 관리자 로그인/로그아웃 확인에는 운영자가 직접 자격 증명을 입력해요. 계정 값을 에이전트에게 보내지 않아요.
+
+## 후속 이용자 차단
+
+[쿠키 기반 이용자 차단](user-blocks.md)의 불변 이력은 콘텐츠 DB의 `user_block_events`에 저장해요. 모든 활동·콘텐츠 필터는 이 이력과 기존 ADMIN_DB 이벤트를 시간·ID 순으로 합쳐 조회하고, 인증 필터는 ADMIN_DB만 조회해요. 차단 기간·만료(KST)·대상 닉네임·관리자 ID를 표시하며 식별 해시나 쿠키는 반환하지 않아요. 구 HMAC 차단 이벤트도 기록으로 보존하되 활성 차단으로 승계하지 않아요.

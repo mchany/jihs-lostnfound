@@ -8,13 +8,14 @@ function passwordRequest(path, options) {
 
 async function request(path, options = {}, challenged = false, identityRetried = false) {
   const needsIdentity = passwordRequest(path, options)
+    || (options.method === 'POST' && (path === '/posts' || /^\/posts\/[^/?]+\/comments$/.test(path)))
     || (options.method === 'POST' && /^\/posts\/[^/?]+(?:\/comments\/[^/?]+)?\/report$/.test(path));
   if (needsIdentity) await ensureAnonymousIdentity();
   const headers = { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
   const response = await fetch(`/api${path}`, { ...options, credentials: 'same-origin', headers });
   const payload = await response.json().catch(() => ({}));
   // A cookie may have expired or been removed between preparation and the write.
-  // 428 is returned before password calculation, report reservation or mutation.
+  // 428 precedes password calculation, creation Turnstile, report reservation and mutation.
   if (needsIdentity && response.status === 428 && payload.code === 'ANONYMOUS_ID_REQUIRED' && !identityRetried) {
     return request(path, options, challenged, true);
   }

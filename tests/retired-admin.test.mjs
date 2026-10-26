@@ -21,9 +21,8 @@ test('retired admin routes always return a non-cacheable 404 without credentials
   }
 });
 
-test('only the retired UI routes join existing API and uploads Functions routes', () => {
+test('global block enforcement includes static pages and every API/image route', () => {
   const config = JSON.parse(fs.readFileSync(new URL('../public/_routes.json', import.meta.url), 'utf8'));
-  assert.deepEqual(config.include, ['/api/*', '/uploads/*', '/admin', '/admin.html', '/admin/*']);
+  assert.deepEqual(config.include, ['/*']);
   assert.deepEqual(config.exclude, []);
-  assert.ok(!config.include.includes('/*') && !config.include.includes('/staff728419*'));
 });

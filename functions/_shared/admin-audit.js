@@ -45,7 +45,7 @@ function decodeCursor(value) {
   } catch { throw new AdminError(400, '목록 커서가 올바르지 않아요.'); }
 }
 
-export async function listAdminLogs(request, context) {
+export async function listAdminLogs(request, context, contentDb) {
   if (request.method !== 'GET') return adminJson({ error: '로그는 조회만 할 수 있어요.' }, 405, { Allow: 'GET' });
   const db = context.adminDb, url = new URL(request.url);
   const category = url.searchParams.get('category') || 'all';
@@ -64,16 +64,31 @@ export async function listAdminLogs(request, context) {
     conditions.push('(created_at < ? OR (created_at = ? AND id < ?))');
     values.push(createdAt, createdAt, id);
   }
-  const [result, pending] = await Promise.all([
+  const blockConditions = [], blockValues = [];
+  if (cursor !== null) {
+    const [createdAt, id] = decodeCursor(cursor);
+    blockConditions.push('(created_at < ? OR (created_at = ? AND id < ?))');
+    blockValues.push(createdAt, createdAt, id);
+  }
+  const [result, pending, blocks] = await Promise.all([
     db.prepare(`SELECT id, event_type, actor_id, target_type, target_id, target_text, created_at,
       (SELECT a.event_type FROM admin_actions a WHERE a.id = admin_audit_events.id) AS source_event_type
       FROM admin_audit_events ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
       ORDER BY created_at DESC, id DESC LIMIT ?`).bind(...values, limit + 1).all(),
-    db.prepare('SELECT COUNT(*) AS n FROM admin_actions WHERE status = ?').bind('pending').first()
+    db.prepare('SELECT COUNT(*) AS n FROM admin_actions WHERE status = ?').bind('pending').first(),
+    contentDb && category !== 'auth'
+      ? (contentDb.withSession ? contentDb.withSession('first-primary') : contentDb).prepare(`SELECT id,
+          'block' AS event_type, actor_id, target_type, target_id, target_text, created_at, duration, expires_at
+          FROM user_block_events ${blockConditions.length ? `WHERE ${blockConditions.join(' AND ')}` : ''}
+          ORDER BY created_at DESC, id DESC LIMIT ?`).bind(...blockValues, limit + 1).all()
+      : Promise.resolve({ results: [] })
   ]);
-  const rows = result.results || [], page = rows.slice(0, limit);
+  const rows = [...(result.results || []), ...(blocks.results || [])].sort((a, b) =>
+    a.created_at === b.created_at ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : (a.created_at < b.created_at ? 1 : -1));
+  const page = rows.slice(0, limit);
   return adminJson({ logs: page.map(row => ({ id: row.id, eventType: row.source_event_type === 'report_dismiss' ? 'report_dismiss' : row.event_type, adminId: row.actor_id,
-    targetType: row.target_type, targetId: row.target_id, targetText: row.target_text, createdAt: row.created_at })),
+    targetType: row.target_type, targetId: row.target_id, targetText: row.target_text, createdAt: row.created_at,
+    ...(row.event_type === 'block' ? { duration: row.duration, expiresAt: row.expires_at === null ? null : new Date(row.expires_at).toISOString() } : {}) })),
   nextCursor: rows.length > limit ? encodeCursor(page.at(-1)) : null, unconfirmedCount: Number(pending?.n || 0) });
 }
 

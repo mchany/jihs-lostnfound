@@ -45,16 +45,16 @@ test('cancellation never retries; invalid challenge does not loop; 429 preserves
   assert.equal(prompts, 1);
 });
 
-test('password and report operations prepare cookies before fetch; reads and creation remain independent', async () => {
+test('password, report and creation operations prepare cookies before fetch; reads remain independent', async () => {
   const events = [];
   const context = apiContext(async () => { events.push('fetch'); return Response.json({ ok: true }); }, async () => {});
   context.ensureAnonymousIdentity = async () => { events.push('cookie'); };
   for (const [path, method] of [['/posts/id/verify', 'POST'], ['/posts/id/resolve', 'POST'], ['/posts/id', 'PUT'],
     ['/posts/id', 'DELETE'], ['/posts/id/comments/comment', 'PUT'], ['/posts/id/comments/comment', 'DELETE'],
-    ['/posts/id/report', 'POST'], ['/posts/id/comments/comment/report', 'POST']]) {
+    ['/posts/id/report', 'POST'], ['/posts/id/comments/comment/report', 'POST'], ['/posts', 'POST'], ['/posts/id/comments', 'POST']]) {
     events.length = 0; await context.send(path, { method, body: '{}' }); assert.deepEqual(events, ['cookie', 'fetch']);
   }
-  for (const [path, method] of [['/posts/id', 'GET'], ['/posts', 'POST'], ['/posts/id/comments', 'POST']]) {
+  for (const [path, method] of [['/posts/id', 'GET'], ['/posts', 'GET'], ['/config', 'GET']]) {
     events.length = 0; await context.send(path, { method }); assert.deepEqual(events, ['fetch']);
   }
   context.ensureAnonymousIdentity = async () => { throw new Error('쿠키를 허용해 주세요.'); };

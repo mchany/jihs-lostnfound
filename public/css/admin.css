@@ -66,6 +66,9 @@ input::placeholder { color: var(--color-muted); }
 .badge { color: var(--color-accent); background: var(--color-paper-3); padding: 1px 7px; font-size: .72rem; border-radius: 5px; }
 .badge.hidden-badge { color: var(--admin-warning); background: var(--color-paper-2); border: 1px solid var(--color-rule); }
 .meta { font-size: .82rem; color: var(--color-muted); margin-top: 4px; overflow-wrap: anywhere; }
+.author-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.author-line .button { font-size: .78rem; padding: 5px 10px; }
+#blockDuration { width: 100%; margin-top: 4px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .actions .button { font-size: .8rem; padding-inline: 12px; }
 .delete-hint { font-size: .77rem; color: var(--color-muted); margin-top: 7px; }

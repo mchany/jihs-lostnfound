@@ -52,7 +52,7 @@ async function fixture(t) {
   const session = await issueAdminSession(config, NOW);
   const unauthorized = await issueAdminSession(config, NOW - 900000);
   const makeRequest = (path, { method = 'GET', body, headers = {}, token = session.token } = {}) => new Request(`https://test.invalid${path}`, {
-    method, headers: { ...(token !== null ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+    method, headers: { Origin: 'https://test.invalid', ...(token !== null ? { Authorization: `Bearer ${token}` } : {}), ...headers },
     ...(body ? { body: JSON.stringify(body) } : {})
   });
   function adminHandler(path) {

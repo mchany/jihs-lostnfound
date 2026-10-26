@@ -14,7 +14,7 @@ test('public list, create, detail and exact TEST-row cleanup keep their response
   t.mock.method(globalThis, 'fetch', async () => Response.json({ success: true, action: 'post_create', hostname: 'public-test.invalid' }));
   const cookie = await passwordCookie('https://public-test.invalid', env);
   const request = (path, method = 'GET', body) => onRequest({ env, request: new Request(`https://public-test.invalid${path}`, {
-    method, headers: { Cookie: cookie, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {})
+    method, headers: { Origin: 'https://public-test.invalid', Cookie: cookie, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {})
   }) });
   const before = DB.sqlite.prepare('SELECT COUNT(*) AS n FROM posts').get().n;
   assert.equal((await request('/api/posts')).status, 200);
