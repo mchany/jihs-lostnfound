@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, copyFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 
-test('isolated JSON server reports, deduplicates, hides and excludes private moderation fields', { timeout: 15000 }, async t => {
+test('isolated JSON server deduplicates by socket HMAC despite spoofed headers and preserves it across restarts with a stable key', { timeout: 15000 }, async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'jihs-report-test-'));
   let child;
   t.after(async () => {
@@ -30,20 +30,34 @@ test('isolated JSON server reports, deduplicates, hides and excludes private mod
   await writeFile(path.join(root, 'data/posts.json'), JSON.stringify([record]));
   const reservation = createServer(); reservation.listen(0, '127.0.0.1'); await once(reservation, 'listening');
   const port = reservation.address().port; await new Promise(resolve => reservation.close(resolve));
-  child = spawn(process.execPath, ['server.js'], { cwd: root, env: { PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(() => { throw new Error('Fixture server did not start'); })]);
+  async function start() {
+    child = spawn(process.execPath, ['server.js'], { cwd: root, env: { PORT: String(port), PASSWORD_PEPPER: 'test-local-report-key-not-a-real-secret' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(() => { throw new Error('Fixture server did not start'); })]);
+  }
+  await start();
   const origin = `http://127.0.0.1:${port}`;
   const clients = Array.from({ length: 3 }, () => crypto.randomUUID());
   const report = (target, i = 0, source = origin) => fetch(origin + `/api/posts/${postId}${target ? '/comments/' + target : ''}/report`,
-    { method: 'POST', headers: { Origin: source, 'X-Report-Client': clients[i] } });
+    { method: 'POST', headers: { Origin: source, 'X-Report-Client': clients[i], 'CF-Connecting-IP': `192.0.2.${i + 1}`, 'X-Forwarded-For': `192.0.2.${i + 1}` } });
   assert.equal((await report(null, 0, 'https://evil.invalid')).status, 403);
   assert.equal((await report(commentId)).status, 201); assert.equal((await report(commentId)).status, 409);
-  for (let i = 1; i < 3; i++) assert.equal((await report(commentId, i)).status, 201);
+  for (let i = 1; i < 3; i++) {
+    const response = await report(commentId, i);
+    assert.equal(response.status, 409); assert.equal((await response.json()).error, '이미 신고한 게시글입니다.');
+  }
   const detail = await (await fetch(origin + '/api/posts/' + postId)).json();
-  assert.deepEqual(detail.post.comments, []); assert.equal(detail.post.commentCount, 0);
+  assert.equal(detail.post.comments.length, 1); assert.equal(detail.post.commentCount, 1);
   for (const secret of ['password', 'reportCount', 'reporters', 'hidden']) assert.ok(!JSON.stringify(detail).includes(secret));
-  for (let i = 0; i < 3; i++) assert.equal((await report(null, i)).status, 201);
-  assert.equal((await fetch(origin + '/api/posts/' + postId)).status, 404);
-  assert.deepEqual((await (await fetch(origin + '/api/posts')).json()).posts, []);
-  assert.equal((await fetch(origin + record.photo)).status, 404);
+  assert.equal((await report(null)).status, 201);
+  assert.equal((await report(null, 1)).status, 409);
+  const saved = JSON.parse(await readFile(path.join(root, 'data/posts.json'), 'utf8'))[0];
+  assert.equal(saved.reportCount, 1); assert.equal(saved.comments[0].reportCount, 1);
+  assert.match(saved.reporters[0], /^public-password:v1:pair:[a-f0-9]{64}$/);
+  assert.equal(saved.reporters.length, 1);
+  const exited = once(child, 'exit'); child.kill(); await exited;
+  await start();
+  for (const target of [null, commentId]) {
+    const response = await report(target, 2);
+    assert.equal(response.status, 409); assert.equal((await response.json()).error, '이미 신고한 게시글입니다.');
+  }
 });

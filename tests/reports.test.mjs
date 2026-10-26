@@ -9,6 +9,7 @@ import { onRequest as reportsRoute } from '../functions/api/admin/reports/index.
 import { handleModerationRequest } from '../functions/_shared/admin-moderation.js';
 import { getAdminConfig, issueAdminSession, handleAdminRequest } from '../functions/_shared/admin.js';
 import { formatAdminLog } from '../public/js/admin-log-format.js';
+import { passwordAttemptKeys } from '../server/password-attempts.js';
 
 Object.defineProperty(webcrypto.subtle, 'timingSafeEqual', {
   configurable: true, value: (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b))
@@ -43,7 +44,7 @@ async function fixture(t) {
     request: new Request(ORIGIN + path, { method, headers: { Origin: ORIGIN, 'CF-Connecting-IP': '192.0.2.8', ...headers },
       ...(body ? { body: JSON.stringify(body) } : {}) }) });
   const report = (postId, commentId = null, client = 0, headers = {}) => pub(`/api/posts/${postId}${commentId ? `/comments/${commentId}` : ''}/report`,
-    'POST', { 'X-Report-Client': clients[client], ...headers });
+    'POST', { 'CF-Connecting-IP': `192.0.2.${client + 8}`, 'X-Report-Client': clients[client], ...headers });
   const adminRequest = (path, method = 'GET', headers = {}) => new Request(ORIGIN + '/api/admin/' + path,
     { method, headers: { Authorization: `Bearer ${session.token}`, Origin: ORIGIN, ...headers } });
   const admin = (path, method = 'GET', headers) => handleModerationRequest(adminRequest(path, method, headers), env);
@@ -51,7 +52,7 @@ async function fixture(t) {
   return { env, seed, pub, report, admin, adminRequest, getRow, clients, deletedImages };
 }
 
-test('three distinct browsers on one school IP hide a post atomically; duplicate reports never increment it', async t => {
+test('three distinct network HMACs hide a post atomically; duplicate reports never increment it', async t => {
   const f = await fixture(t), { postId } = f.seed();
   const first = await f.report(postId);
   assert.equal(first.status, 201);
@@ -85,20 +86,66 @@ test('comment reports hide only the comment and remove it from detail and list c
   assert.equal((await f.pub(`/api/posts/${postId}/comments/${commentId}`, 'DELETE', {}, { nickname: '[TEST] 댓글', password: 'test-password' })).status, 404);
 });
 
-test('report mutations enforce origin, client format, methods, trusted IP and per-network limits', async t => {
+test('report mutations enforce origin, methods, trusted IP and independent per-network limits', async t => {
   t.mock.method(console, 'error', () => {});
   const f = await fixture(t), { postId } = f.seed();
   assert.equal((await f.report(postId, null, 0, { Origin: 'https://evil.invalid' })).status, 403);
   assert.equal((await f.report(postId, null, 0, { Origin: '' })).status, 403);
   assert.equal((await f.report(postId, null, 0, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
-  assert.equal((await f.report(postId, null, 0, { 'X-Report-Client': 'bad' })).status, 400);
   assert.equal((await f.report(postId, null, 0, { 'CF-Connecting-IP': '' })).status, 503);
   assert.equal((await f.pub(`/api/posts/${postId}/report`)).status, 405);
   assert.equal(f.getRow(postId).report_count, 0);
-  for (let i = 0; i < 20; i++) await f.report(postId, null, 0);
-  assert.equal((await f.report(postId, null, 1)).status, 429);
-  assert.equal((await f.report(postId, null, 1, { 'CF-Connecting-IP': '192.0.2.9' })).status, 201);
+  for (let i = 0; i < 20; i++) await f.report(crypto.randomUUID());
+  assert.equal((await f.report(postId)).status, 429);
+  assert.equal((await f.report(postId, null, 1)).status, 201);
+  assert.equal((await f.report(postId, null, 2)).status, 201);
   assert.equal(f.getRow(postId).report_count, 2);
+});
+
+test('password pair HMAC deduplicates across changed client IDs, cookies, case and rate windows without touching password counters', async t => {
+  const f = await fixture(t), { postId, commentId } = f.seed();
+  assert.equal((await f.report(postId)).status, 201);
+  const expected = await passwordAttemptKeys(f.env.PASSWORD_PEPPER, '192.0.2.8', 'post', postId);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT reporter_hash FROM content_reports').get().reporter_hash, expected.pair);
+  for (let i = 0; i < 25; i++) {
+    const response = await f.report(postId.toUpperCase(), null, 0, {
+      'X-Report-Client': crypto.randomUUID(), Cookie: 'identity=' + i, 'X-Forwarded-For': `192.0.2.${i + 50}` });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { error: '이미 신고한 게시글입니다.' });
+  }
+  t.mock.method(Date, 'now', () => NOW + 2 * 3600000);
+  assert.equal((await f.report(postId, null, 0, { 'X-Report-Client': '' })).status, 409);
+  assert.equal(f.getRow(postId).report_count, 1);
+  assert.equal((await f.report(postId, commentId)).status, 201);
+  const other = f.seed();
+  assert.equal((await f.pub(`/api/posts/${other.postId}/report`, 'POST')).status, 201);
+  assert.equal(f.env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM rate_limits WHERE key LIKE 'public-password:v1:%'").get().n, 0);
+});
+
+test('concurrent requests with different browser identities commit exactly one report per trusted network HMAC', async t => {
+  const f = await fixture(t), { postId, commentId } = f.seed();
+  for (const comment of [null, commentId]) {
+    const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => f.report(postId, comment, 0, { 'X-Report-Client': f.clients[i] })));
+    assert.equal(responses.filter(response => response.status === 201).length, 1);
+    const duplicates = responses.filter(response => response.status === 409);
+    assert.equal(duplicates.length, 9);
+    for (const response of duplicates) assert.equal((await response.json()).error, '이미 신고한 게시글입니다.');
+  }
+  assert.equal(f.getRow(postId).report_count, 1); assert.equal(f.getRow(commentId, true).report_count, 1);
+});
+
+test('duplicate message takes precedence for hidden or reviewed targets and is independent of password rate-limit rows', async t => {
+  const f = await fixture(t), { postId, commentId } = f.seed();
+  await f.report(postId, commentId); await f.report(postId);
+  for (const [type, id, comment] of [['comments', commentId, commentId], ['posts', postId, null]]) {
+    await f.admin(`${type}/${id}/hide`, 'POST');
+    assert.equal((await (await f.report(postId, comment)).json()).error, '이미 신고한 게시글입니다.');
+    await f.admin(`${type}/${id}/unhide`, 'POST');
+    assert.equal((await (await f.report(postId, comment)).json()).error, '이미 신고한 게시글입니다.');
+  }
+  f.env.DB.sqlite.exec('DELETE FROM rate_limits');
+  assert.equal((await f.report(postId)).status, 409);
+  assert.equal(f.getRow(postId).report_count, 0);
 });
 
 test('review queue authenticates, filters, paginates tied dates and never exposes credentials or reporter hashes', async t => {
@@ -212,4 +259,17 @@ test('report confirmation cancellation sends nothing and rapid repeated clicks s
     assert.equal(requests, confirmed ? 1 : 0); release();
     assert.equal(await first, confirmed); assert.equal(await second, false);
   }
+});
+
+test('both post and comment report UI display the exact duplicate message returned by the API', async () => {
+  const source = readFileSync(new URL('../public/js/report.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace('export async function', 'async function');
+  const messages = [], calls = [];
+  const rejectDuplicate = async (...args) => { calls.push(args); throw new Error('이미 신고한 게시글입니다.'); };
+  const context = { window: { confirm: () => true }, reportPost: rejectDuplicate, reportComment: rejectDuplicate,
+    showToast: message => messages.push(message) };
+  runInNewContext(source + '; globalThis.submit = confirmReport;', context);
+  assert.equal(await context.submit('post'), false);
+  assert.equal(await context.submit('post', 'comment'), false);
+  assert.deepEqual(calls, [['post'], ['post', 'comment']]);
+  assert.deepEqual(messages, ['이미 신고한 게시글입니다.', '이미 신고한 게시글입니다.']);
 });

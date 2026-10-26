@@ -20,17 +20,8 @@ async function request(path, options = {}, challenged = false) {
 export const getPublicConfig = () => request('/config');
 export const listPosts = () => request('/posts');
 export const getPost = id => request(`/posts/${encodeURIComponent(id)}`);
-let reportClient;
-function reportOptions() {
-  if (!reportClient) {
-    try { reportClient = localStorage.getItem('jihs-report-client'); } catch { /* Use this tab's identity. */ }
-    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(reportClient || '')) reportClient = crypto.randomUUID();
-    try { localStorage.setItem('jihs-report-client', reportClient); } catch { /* Keep the identity in memory. */ }
-  }
-  return { method: 'POST', headers: { 'X-Report-Client': reportClient } };
-}
-export const reportPost = id => request(`/posts/${encodeURIComponent(id)}/report`, reportOptions());
-export const reportComment = (postId, commentId) => request(`/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/report`, reportOptions());
+export const reportPost = id => request(`/posts/${encodeURIComponent(id)}/report`, { method: 'POST' });
+export const reportComment = (postId, commentId) => request(`/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/report`, { method: 'POST' });
 export const createPost = post => request('/posts', { method: 'POST', body: JSON.stringify(post) });
 export const updatePost = (id, post) => request(`/posts/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(post) });
 export const deletePost = (id, password) => request(`/posts/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({ password }) });
