@@ -502,3 +502,38 @@ test('unblock activity pagination merges all block, release and admin events at 
   } while (cursor);
   assert.deepEqual(seen, expected); assert.equal(releases.length, 7);
 });
+
+for (const mode of ['empty string', 'closed stream', 'zero-byte stream']) {
+  test(`unblock accepts a zero-byte POST represented as an ${mode}`, async t => {
+    const f = await fixture(t), post = await f.create(); await f.block('posts', post.id, '1d');
+    const block = (await (await f.admin('blocks')).json()).blocks[0];
+    const session = await issueAdminSession(getAdminConfig(f.env), NOW);
+    const body = mode === 'empty string' ? '' : new ReadableStream({ start(controller) {
+      if (mode === 'zero-byte stream') controller.enqueue(new Uint8Array());
+      controller.close();
+    } });
+    const request = new Request(f.request(`/api/admin/blocks/${block.id}/unblock`, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + session.token, ...(mode === 'empty string' ? { 'Content-Length': '0' } : {}) }
+    }), { body, duplex: 'half' });
+    assert.notEqual(request.body, null);
+    const response = await unblockRoute({ request, env: f.env });
+    assert.equal(response.status, 200); assert.deepEqual(await response.json(), { ok: true });
+    assert.equal((await f.access()).status, 200);
+    assert.equal(f.env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM user_block_events WHERE duration='unblocked'").get().n, 1);
+  });
+}
+
+test('unblock rejects a nonempty stream immediately, even with Content-Length zero, without reading the full payload or mutating D1', async t => {
+  const f = await fixture(t), post = await f.create(); await f.block('posts', post.id, '1d');
+  const block = f.env.DB.sqlite.prepare('SELECT * FROM user_blocks').get();
+  const session = await issueAdminSession(getAdminConfig(f.env), NOW);
+  let cancelled = false;
+  const request = new Request(f.request(`/api/admin/blocks/${block.id}/unblock`, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + session.token, 'Content-Length': '0' }
+  }), { body: new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('x')); },
+    cancel() { cancelled = true; } }), duplex: 'half' });
+  const response = await unblockRoute({ request, env: f.env });
+  assert.equal(response.status, 400); assert.equal(cancelled, true);
+  assert.deepEqual(f.env.DB.sqlite.prepare('SELECT * FROM user_blocks').get(), block);
+  assert.equal(f.env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM user_block_events WHERE duration='unblocked'").get().n, 0);
+});
