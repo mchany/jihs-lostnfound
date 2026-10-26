@@ -50,7 +50,7 @@ export function reportContent(postId, commentId, reporter) {
   const error = (status, message) => Object.assign(new Error(message), { status });
   if (!target) throw error(404, '신고할 항목을 찾을 수 없어요.');
   const reporters = target.reporters || [];
-  if (reporters.includes(reporter)) throw error(409, '이미 신고한 항목이에요.');
+  if (reporters.includes(reporter)) throw error(409, '이미 신고한 게시글입니다.');
   target.reporters = [...reporters, reporter];
   target.reportCount = Number(target.reportCount || 0) + 1;
   if (target.reportCount >= 3) { target.hidden = true; target.hiddenAt = new Date().toISOString(); target.reportHidden = true; }

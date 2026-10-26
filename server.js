@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword } from './server/security.js';
 import { getPosts, findPost, insertPost, replacePost, removePost, appendComment, findComment, replaceComment, removeComment, savePhoto, removePhoto, reportContent } from './server/storage.js';
 import { validatePost, validateComment, validateCommentCredentials } from './server/validation.js';
-import { checkContentPassword, memoryPasswordAttemptStore, PasswordAttemptError } from './server/password-attempts.js';
+import { checkContentPassword, memoryPasswordAttemptStore, PasswordAttemptError, passwordAttemptKeys } from './server/password-attempts.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = path.join(ROOT, 'public');
@@ -158,15 +158,18 @@ async function route(req, res) {
   if (report) {
     if (req.method !== 'POST') return fail(res, 405, '지원하지 않는 요청이에요.');
     if (req.headers.origin !== url.origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) return fail(res, 403, '같은 사이트에서 다시 신고해 주세요.');
-    const client = req.headers['x-report-client'] || '';
-    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(client)) return fail(res, 400, '신고 정보를 확인해 주세요.');
+    const postId = report[1].toLowerCase(), commentId = report[2]?.toLowerCase() || null;
+    const network = req.socket.remoteAddress || 'unknown';
+    const { pair: reporter } = await passwordAttemptKeys(localRateSecret, network, commentId ? 'comment' : 'post', commentId || postId);
+    const post = await findPost(postId);
+    const target = commentId ? post?.comments?.find(comment => comment.id === commentId) : post;
+    if (target?.reporters?.includes(reporter)) return fail(res, 409, '이미 신고한 게시글입니다.');
     const now = Date.now();
     for (const [key, value] of localReportLimits) if (value.resetAt <= now) localReportLimits.delete(key);
-    const network = req.socket.remoteAddress || 'local';
     const limit = localReportLimits.get(network) || { count: 0, resetAt: now + 3600000 };
     limit.count++; localReportLimits.set(network, limit);
     if (limit.count > 20) return fail(res, 429, '신고 요청이 많아요. 한 시간 뒤 다시 시도해 주세요.');
-    reportContent(report[1], report[2] || null, crypto.createHash('sha256').update(client.toLowerCase()).digest('hex'));
+    reportContent(postId, commentId, reporter);
     return send(res, 201, { ok: true });
   }
 
