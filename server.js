@@ -7,6 +7,7 @@ import { hashPassword, verifyPassword } from './server/security.js';
 import { getPosts, findPost, insertPost, replacePost, removePost, appendComment, findComment, replaceComment, removeComment, savePhoto, removePhoto, reportContent } from './server/storage.js';
 import { validatePost, validateComment, validateCommentCredentials } from './server/validation.js';
 import { checkContentPassword, memoryPasswordAttemptStore, PasswordAttemptError, passwordAttemptKeys } from './server/password-attempts.js';
+import { handleAnonymousIdentity } from './server/anonymous-identity.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = path.join(ROOT, 'public');
@@ -151,6 +152,14 @@ function serveStatic(res, pathname) {
 async function route(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
+  if (pathname === '/api/identity') {
+    const headers = new Headers();
+    for (const name of ['origin', 'cookie', 'sec-fetch-site']) if (req.headers[name]) headers.set(name, req.headers[name]);
+    const response = await handleAnonymousIdentity(new Request(url, { method: req.method, headers }),
+      { ANONYMOUS_ID_SECRET: process.env.ANONYMOUS_ID_SECRET }, { localDevelopment: true });
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(req.method === 'HEAD' ? undefined : await response.text()); return;
+  }
   if (pathname.startsWith('/uploads/')) {
     if ((await getPosts()).some(post => post.hidden && post.photo === pathname)) return fail(res, 404, '사진을 찾을 수 없어요.');
   }

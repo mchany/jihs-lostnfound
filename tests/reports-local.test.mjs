@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
+import { copyIdentitySupport } from './identity-fixture.mjs';
 
 test('isolated JSON server deduplicates by socket HMAC despite spoofed headers and preserves it across restarts with a stable key', { timeout: 15000 }, async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'jihs-report-test-'));
@@ -18,6 +19,7 @@ test('isolated JSON server deduplicates by socket HMAC despite spoofed headers a
     await rm(root, { recursive: true, force: true });
   });
   await mkdir(path.join(root, 'server')); await mkdir(path.join(root, 'data'));
+  await copyIdentitySupport(root);
   for (const file of ['server.js', 'server/storage.js', 'server/security.js', 'server/validation.js', 'server/password-attempts.js']) {
     await copyFile(new URL('../' + file, import.meta.url), path.join(root, file));
   }

@@ -15,6 +15,8 @@ npm start
 
 브라우저에서 `http://localhost:3000`을 여세요. 로컬 게시물과 사진은 `data/posts.json` 및 `uploads/`에 저장됩니다.
 
+익명 식별 쿠키 기반은 `cookie@1.1.1`로 발급·검증하며, `ANONYMOUS_ID_SECRET` 환경변수가 필요해요. 180일짜리 HttpOnly 쿠키를 발급하고 재전송으로 저장을 확인해요. 이번 단계는 쿠키 기반만 추가하며 기존 신고·비밀번호 제한의 IP HMAC 정책에는 연결하지 않아요. 설정·API·범위는 [익명 쿠키 문서](docs/anonymous-identity.md)를 확인해 주세요.
+
 ## Cloudflare Pages 배포
 
 ### 1. Pages 프로젝트 만들기

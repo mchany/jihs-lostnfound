@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@otplib/plugin-crypto-web": "13.5.0",
+    "cookie": "1.1.1",
     "otplib": "13.5.0"
   }
 }
