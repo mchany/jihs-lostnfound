@@ -31,13 +31,15 @@ for (const action of ['post_update', 'comment_create', 'comment_update']) {
     let validation = { success: true, action, hostname: HOST };
     let mode = 'json';
     let calls = 0;
+    let requestNumber = 0;
+    let requestIp;
     const used = new Set();
     t.mock.method(globalThis, 'fetch', async (url, options) => {
       calls++;
       assert.equal(url, 'https://challenges.cloudflare.com/turnstile/v0/siteverify');
       const body = JSON.parse(options.body);
       assert.equal(body.secret, env.TURNSTILE_SECRET_KEY);
-      assert.equal(body.remoteip, '192.0.2.1');
+      assert.equal(body.remoteip, requestIp);
       assert.match(body.idempotency_key, /^[a-f0-9-]{36}$/);
       if (mode === 'network') throw new TypeError('offline');
       if (mode === 'http') return new Response('', { status: 503 });
@@ -48,10 +50,13 @@ for (const action of ['post_update', 'comment_create', 'comment_update']) {
       }
       return Response.json(validation);
     });
-    const send = token => onRequest({ env, request: new Request('https://' + HOST + path, {
-      method, headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
+    // Independent clients isolate Siteverify cases from the shared password quota.
+    const send = token => {
+      requestIp = `192.0.2.${++requestNumber}`;
+      return onRequest({ env, request: new Request('https://' + HOST + path, {
+      method, headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': requestIp },
       body: JSON.stringify({ ...payload, ...(token === undefined ? {} : { turnstileToken: token }) })
-    }) });
+    }) }); };
     const snapshot = () => JSON.stringify({ posts: DB.sqlite.prepare('SELECT * FROM posts').all(),
       comments: DB.sqlite.prepare('SELECT * FROM post_comments').all(), objects: [...objects] });
     const before = snapshot();

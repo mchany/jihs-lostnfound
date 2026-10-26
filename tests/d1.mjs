@@ -21,9 +21,10 @@ export function memoryD1(schema = true, strictBind = true) {
           if (!params && strictBind) throw new Error('All admin SQL must use bind()');
           // D1 includes trigger and cascading changes, unlike statement.run().changes.
           const before = sqlite.prepare('SELECT total_changes() AS n').get().n;
-          statement.run(...(params || []));
+          const results = statement.columns().length ? statement.all(...(params || [])) : undefined;
+          if (!results) statement.run(...(params || []));
           const after = sqlite.prepare('SELECT total_changes() AS n').get().n;
-          return { success: true, meta: { changes: Number(after - before) } };
+          return { success: true, ...(results ? { results } : {}), meta: { changes: Number(after - before) } };
         },
         async run() { return this.runSync(); },
         async first() {

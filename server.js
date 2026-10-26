@@ -6,11 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword } from './server/security.js';
 import { getPosts, findPost, insertPost, replacePost, removePost, appendComment, findComment, replaceComment, removeComment, savePhoto, removePhoto, reportContent } from './server/storage.js';
 import { validatePost, validateComment, validateCommentCredentials } from './server/validation.js';
+import { checkContentPassword, memoryPasswordAttemptStore, PasswordAttemptError } from './server/password-attempts.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
+const passwordAttempts = memoryPasswordAttemptStore();
+// The local JSON server has no pepper requirement; use a process-only random key by default.
+const localRateSecret = process.env.PASSWORD_PEPPER ?? crypto.randomBytes(32).toString('hex');
 
 function publicPost(post) {
   const { passwordSalt, passwordHash, comments, detailedDescription, reporters, reportCount, reportHidden, hidden, hiddenAt, ...summary } = post;
@@ -25,8 +29,9 @@ function detailedPost(post) {
 }
 const visiblePosts = async () => (await getPosts()).filter(post => !post.hidden).map(publicPost);
 const localReportLimits = new Map();
-function send(res, status, payload) {
+function send(res, status, payload, headers = {}) {
   res.writeHead(status, {
+    ...headers,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff'
@@ -34,6 +39,17 @@ function send(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 function fail(res, status, error) { send(res, status, { error }); }
+
+function checkPassword(req, body, record, type = 'post', id = record.id, nickname = null) {
+  return checkContentPassword({ store: passwordAttempts, secret: localRateSecret,
+    address: req.socket.remoteAddress || 'unknown', type, id, challengeToken: body.passwordTurnstileToken,
+    verifyChallenge: token => verifyTurnstile(req, token, 'password_check'),
+    verify: async () => {
+      const valid = await verifyPassword(String(body.password || ''), record);
+      return valid && (nickname === null || body.nickname === nickname);
+    }
+  });
+}
 
 const TURNSTILE_SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const TURNSTILE_ACTION = 'post_create';
@@ -193,14 +209,14 @@ async function route(req, res) {
     if (!action && req.method === 'GET') return send(res, 200, { post: detailedPost(post) });
     if (action === 'verify' && req.method === 'POST') {
       const body = await readBody(req);
-      if (!await verifyPassword(String(body.password || ''), post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
+      if (!await checkPassword(req, body, post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
       return send(res, 200, { ok: true });
     }
     if (action === 'resolve' && req.method === 'POST') {
 
       const body = await readBody(req);
       if (typeof body.resolved !== 'boolean') return fail(res, 400, '변경할 상태를 확인해 주세요.');
-      if (!await verifyPassword(String(body.password || ''), post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
+      if (!await checkPassword(req, body, post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
       await replacePost(id, { ...post, resolved: body.resolved, updatedAt: new Date().toISOString() });
       return send(res, 200, { posts: await visiblePosts() });
     }
@@ -215,13 +231,13 @@ async function route(req, res) {
       const comments = (await appendComment(id, created)).filter(comment => !comment.hidden).map(publicComment);
       return send(res, 201, { comments });
     }
-    if (action === 'comments' && commentId) {
+    if (action === 'comments' && commentId && ['PUT', 'DELETE'].includes(req.method)) {
       const comment = await findComment(id, commentId);
       if (!comment || comment.hidden) return fail(res, 404, '댓글을 찾을 수 없어요.');
       const body = await readBody(req);
       const credentials = validateCommentCredentials(body);
-      const passwordValid = await verifyPassword(credentials.password, comment);
-      if (!passwordValid || credentials.nickname !== comment.nickname) return fail(res, 403, '닉네임 또는 비밀번호가 맞지 않아요.');
+      const passwordValid = await checkPassword(req, { ...body, ...credentials }, comment, 'comment', commentId, comment.nickname);
+      if (!passwordValid) return fail(res, 403, '닉네임 또는 비밀번호가 맞지 않아요.');
       if (req.method === 'PUT') {
         const input = validateComment(body);
         if (!await verifyTurnstile(req, body.turnstileToken, 'comment_update')) return fail(res, 403, '자동 등록 확인에 실패했어요. 다시 인증해 주세요.');
@@ -234,7 +250,7 @@ async function route(req, res) {
     }
     if (!action && req.method === 'PUT') {
       const body = await readBody(req);
-      if (!await verifyPassword(String(body.password || ''), post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
+      if (!await checkPassword(req, body, post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
       const input = validatePost(body);
       if (!await verifyTurnstile(req, body.turnstileToken, 'post_update')) return fail(res, 403, '자동 등록 확인에 실패했어요. 다시 인증해 주세요.');
       let photo = post.photo || '';
@@ -252,7 +268,7 @@ async function route(req, res) {
     }
     if (!action && req.method === 'DELETE') {
       const body = await readBody(req);
-      if (!await verifyPassword(String(body.password || ''), post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
+      if (!await checkPassword(req, body, post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
       return send(res, 200, { posts: (await removePost(id)).filter(post => !post.hidden).map(publicPost) });
     }
   }
@@ -266,7 +282,10 @@ function cryptoRandomId() { return crypto.randomUUID(); }
 
 const server = http.createServer((req, res) => {
   route(req, res).catch(error => {
-    if (!res.headersSent && !res.destroyed) fail(res, error.status || 500, error.status ? error.message : '서버에서 처리 중 문제가 생겼어요.');
+    if (!res.headersSent && !res.destroyed && error instanceof PasswordAttemptError) send(res, error.status,
+      { error: error.message, code: error.code, ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}) },
+      error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {});
+    else if (!res.headersSent && !res.destroyed) fail(res, error.status || 500, error.status ? error.message : '서버에서 처리 중 문제가 생겼어요.');
     else res.destroy();
   });
 });

@@ -18,7 +18,7 @@ test('isolated JSON server reports, deduplicates, hides and excludes private mod
     await rm(root, { recursive: true, force: true });
   });
   await mkdir(path.join(root, 'server')); await mkdir(path.join(root, 'data'));
-  for (const file of ['server.js', 'server/storage.js', 'server/security.js', 'server/validation.js']) {
+  for (const file of ['server.js', 'server/storage.js', 'server/security.js', 'server/validation.js', 'server/password-attempts.js']) {
     await copyFile(new URL('../' + file, import.meta.url), path.join(root, file));
   }
   await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
