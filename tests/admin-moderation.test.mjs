@@ -44,7 +44,9 @@ async function fixture(t) {
       },
       async delete(key) { objects.delete(key); }
     } };
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ success: true, action: 'post_create', hostname: 'test.invalid' }));
+  t.mock.method(globalThis, 'fetch', async (_url, options) => Response.json({ success: true,
+    action: ({ 'test-only': 'post_create', 'test-comment-create': 'comment_create', 'test-comment-update': 'comment_update', 'test-post-update': 'post_update' })[JSON.parse(options.body).response],
+    hostname: 'test.invalid' }));
   const config = getAdminConfig(env);
   const session = await issueAdminSession(config, NOW);
   const unauthorized = await issueAdminSession(config, NOW - 900000);
@@ -83,7 +85,7 @@ async function fixture(t) {
   }
   async function addComment(postId, suffix = '') {
     const response = await pub(`/api/posts/${postId}/comments`, 'POST', {
-      nickname: '[TEST]commenter', content: `[TEST]comment${suffix}`, password: 'test-password'
+      nickname: '[TEST]commenter', content: `[TEST]comment${suffix}`, password: 'test-password', turnstileToken: 'test-comment-create'
     });
     assert.equal(response.status, 201);
     return (await response.json()).comments.at(-1);
@@ -195,7 +197,7 @@ test('hidden comments leave all public counts and response lists and return on r
   });
   assert.equal(response.status, 404);
   response = await f.pub(`/api/posts/${post.id}/comments/${visibleComment.id}`, 'PUT', {
-    nickname: '[TEST]commenter', content: '[TEST]edited', password: 'test-password'
+    nickname: '[TEST]commenter', content: '[TEST]edited', password: 'test-password', turnstileToken: 'test-comment-update'
   });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).comments.length, 1);
@@ -386,13 +388,13 @@ test('visible public post/comment CRUD, password errors and Turnstile failure ke
   assert.equal((await f.pub(`/api/posts/${post.id}/verify`, 'POST', { password: 'test-password' })).status, 200);
   const updated = await f.pub(`/api/posts/${post.id}`, 'PUT', {
     type: 'lost', item: '[TEST]updated', location: '[TEST]location', nickname: '[TEST]admin',
-    eventDate: '2026-10-25', simpleDescription: '[TEST]updated', photo: post.photo, password: 'test-password'
+    eventDate: '2026-10-25', simpleDescription: '[TEST]updated', photo: post.photo, password: 'test-password', turnstileToken: 'test-post-update'
   });
   assert.equal(updated.status, 200);
   assert.equal((await updated.json()).posts[0].item, '[TEST]updated');
   const comment = await f.addComment(post.id);
   const commentUpdate = await f.pub(`/api/posts/${post.id}/comments/${comment.id}`, 'PUT', {
-    nickname: '[TEST]commenter', content: '[TEST]updated', password: 'test-password'
+    nickname: '[TEST]commenter', content: '[TEST]updated', password: 'test-password', turnstileToken: 'test-comment-update'
   });
   assert.equal(commentUpdate.status, 200);
   assert.equal((await commentUpdate.json()).comments[0].content, '[TEST]updated');

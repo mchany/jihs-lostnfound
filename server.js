@@ -39,7 +39,7 @@ const TURNSTILE_SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0
 const TURNSTILE_ACTION = 'post_create';
 const MAX_TURNSTILE_TOKEN_LENGTH = 2048;
 
-async function verifyTurnstile(req, token) {
+async function verifyTurnstile(req, token, expectedAction = TURNSTILE_ACTION) {
   const secret = process.env.TURNSTILE_SECRET_KEY;
   if (typeof secret !== 'string' || !secret || typeof token !== 'string' || token.length === 0 || token.length > MAX_TURNSTILE_TOKEN_LENGTH) return false;
   const controller = new AbortController();
@@ -62,7 +62,7 @@ async function verifyTurnstile(req, token) {
     const result = await response.json();
     const hostname = new URL(req.url, 'http://' + (req.headers.host || 'localhost')).hostname;
     return result?.success === true
-      && result.action === TURNSTILE_ACTION
+      && result.action === expectedAction
       && result.hostname === hostname;
   } catch {
     return false;
@@ -206,7 +206,9 @@ async function route(req, res) {
     }
     if (action === 'comments' && req.method === 'POST' && !commentId) {
 
-      const input = validateComment(await readBody(req));
+      const body = await readBody(req);
+      const input = validateComment(body);
+      if (!await verifyTurnstile(req, body.turnstileToken, 'comment_create')) return fail(res, 403, '자동 등록 확인에 실패했어요. 다시 인증해 주세요.');
       const passwordFields = await hashPassword(input.password);
       const { password, ...commentFields } = input;
       const created = { id: cryptoRandomId(), ...commentFields, ...passwordFields, createdAt: new Date().toISOString() };
@@ -222,6 +224,7 @@ async function route(req, res) {
       if (!passwordValid || credentials.nickname !== comment.nickname) return fail(res, 403, '닉네임 또는 비밀번호가 맞지 않아요.');
       if (req.method === 'PUT') {
         const input = validateComment(body);
+        if (!await verifyTurnstile(req, body.turnstileToken, 'comment_update')) return fail(res, 403, '자동 등록 확인에 실패했어요. 다시 인증해 주세요.');
         const updated = { ...comment, content: input.content, updatedAt: new Date().toISOString() };
         return send(res, 200, { comments: (await replaceComment(id, updated)).filter(comment => !comment.hidden).map(publicComment) });
       }
@@ -233,6 +236,7 @@ async function route(req, res) {
       const body = await readBody(req);
       if (!await verifyPassword(String(body.password || ''), post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
       const input = validatePost(body);
+      if (!await verifyTurnstile(req, body.turnstileToken, 'post_update')) return fail(res, 403, '자동 등록 확인에 실패했어요. 다시 인증해 주세요.');
       let photo = post.photo || '';
       if (input.photoData === '') photo = '';
       else if (input.photoData !== post.photo) photo = await savePhoto(input.photoData);
