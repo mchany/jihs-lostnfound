@@ -65,6 +65,7 @@
       <div class="tabs workspace-tabs" role="tablist" aria-label="관리자 도구">
         <button id="postsViewTab" type="button" role="tab" aria-selected="true" aria-controls="postsPanel" data-admin-view="posts">게시물 관리</button>
         <button id="reportsViewTab" type="button" role="tab" aria-selected="false" aria-controls="reportsPanel" data-admin-view="reports">신고 검토</button>
+        <button id="blocksViewTab" type="button" role="tab" aria-selected="false" aria-controls="blocksPanel" data-admin-view="blocks">차단된 유저</button>
         <button id="logsViewTab" type="button" role="tab" aria-selected="false" aria-controls="logsPanel" data-admin-view="logs">활동 로그</button>
       </div>
       <section id="postsPanel" role="tabpanel" aria-labelledby="postsViewTab">
@@ -93,6 +94,14 @@
         <p id="reportStatus" class="hint" role="status" aria-live="polite"></p>
         <div id="reportList"></div>
         <button id="loadMoreReports" class="button more-button" type="button" hidden>더 보기</button>
+      </section>
+      <section id="blocksPanel" role="tabpanel" aria-labelledby="blocksViewTab" hidden>
+        <div class="log-heading"><h2>차단된 유저</h2><button id="refreshBlocks" class="button quiet" type="button">새로고침</button></div>
+        <p class="hint">현재 차단 중인 익명 쿠키의 이용자를 표시해요. 원문이 삭제되어도 차단을 해제할 수 있어요. 차단을 해제해도 게시물·댓글의 숨김 상태나 신고 횟수는 바뀌지 않아요.</p>
+        <p id="blocksNotice" class="notice" role="status" aria-live="polite"></p>
+        <p id="blocksStatus" class="hint" role="status" aria-live="polite"></p>
+        <div id="blocksList"></div>
+        <button id="loadMoreBlocks" class="button more-button" type="button" hidden>더 보기</button>
       </section>
       <section id="logsPanel" role="tabpanel" aria-labelledby="logsViewTab" hidden>
         <div class="log-heading"><h2>활동 로그</h2><button id="refreshLogs" class="button quiet" type="button">새로고침</button></div>

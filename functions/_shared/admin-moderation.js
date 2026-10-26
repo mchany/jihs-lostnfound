@@ -1,6 +1,6 @@
 import { AdminError, requireAdmin, checkAdminOrigin, adminJson, adminErrorResponse, recordAdminAction, updateAdminActionStatus } from './admin.js';
 import { PHOTO_FILENAME, deletePhoto } from './photos.js';
-import { authorBlockColumns, authorBlockResult, blockAuthor, primaryDatabase } from './user-blocks.js';
+import { authorBlockColumns, authorBlockResult, blockAuthor, primaryDatabase, listUserBlocks, unblockUser } from './user-blocks.js';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -255,6 +255,17 @@ export async function handleModerationRequest(request, env) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '');
     const nowMs = Date.now();
+    if (path === '/api/admin/blocks') {
+      if (request.method !== 'GET') return adminJson({ error: '지원하지 않는 요청이에요.' }, 405, { Allow: 'GET' });
+      return await listUserBlocks(db, url, nowMs);
+    }
+    const release = /^\/api\/admin\/blocks\/([^/]+)\/unblock$/.exec(path);
+    if (release) {
+      const id = validateId(release[1]);
+      if (request.method !== 'POST') return adminJson({ error: '지원하지 않는 요청이에요.' }, 405, { Allow: 'POST' });
+      if (request.body !== null) throw new AdminError(400, '차단 해제 요청에는 본문을 보내지 마세요.');
+      return await unblockUser(db, id, actorId, nowMs);
+    }
     if (path === '/api/admin/posts' && request.method === 'GET') return await listPosts(db, url);
     if (path === '/api/admin/reports' && request.method === 'GET') return await listReports(db, url);
     const photo = /^\/api\/admin\/uploads\/([^/]+)$/.exec(path);

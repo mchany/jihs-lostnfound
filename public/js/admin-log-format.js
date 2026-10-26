@@ -14,6 +14,7 @@ export function formatAdminLog(log) {
   if (log.eventType === 'logout') return prefix + '로그아웃했습니다.';
   const target = log.targetType === 'comment' ? '댓글' : '게시물';
   const text = log.targetText ?? (log.targetType === 'comment' ? '내용 기록 없음' : '제목 기록 없음');
+  if (log.eventType === 'unblock') return prefix + `${target} 작성자 ${text} (${log.targetId})의 차단을 해제했습니다.`;
   if (log.eventType === 'block') {
     const duration = { '1d': '1일', '7d': '7일', permanent: '영구' }[log.duration] || log.duration;
     return prefix + `${target} 작성자 ${text} (${log.targetId})를 ${duration} 차단했습니다.`

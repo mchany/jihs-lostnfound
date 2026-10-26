@@ -3,9 +3,10 @@ import { formatAdminLog } from './admin-log-format.js';
 const SESSION_KEY = 'jihs-admin-session';
 const $ = id => document.getElementById(id);
 const state = { expiresAt: 0, epoch: 0, revision: 0, cursor: null, status: 'all', query: '', loading: false, mutation: false, detailId: null, forceTarget: null, adminId: '', authView: 'login' };
-let listController, detailController, authController, logsController, reportsController;
+let listController, detailController, authController, logsController, reportsController, blocksController;
 Object.assign(state, { view: 'posts', logCursor: null, logCategory: 'all', logRevision: 0, logsLoading: false, loggingOut: false });
 Object.assign(state, { reportCursor: null, reportType: 'all', reportRevision: 0, reportsLoading: false });
+Object.assign(state, { blockCursor: null, blockRevision: 0, blocksLoading: false });
 // A registration grant lives only in this page's memory, never in storage/DOM.
 let registrationToken = '', registrationExpiresAt = 0;
 const listUrls = new Set(), detailUrls = new Set(), deletionControls = new Set();
@@ -56,6 +57,8 @@ function sessionEnded(message = '세션이 만료됐어요. 다시 로그인해 
   state.cursor = null;
   state.logCursor = null; state.logRevision++; state.logsLoading = false;
   state.reportCursor = null; state.reportRevision++; state.reportsLoading = false;
+  state.blockCursor = null; state.blockRevision++; state.blocksLoading = false;
+  blocksController?.abort(); $('blocksList').replaceChildren(); notice('blocksNotice'); $('blocksStatus').textContent = '';
   reportsController?.abort(); $('reportList').replaceChildren(); notice('reportNotice'); $('reportStatus').textContent = '';
   listController?.abort();
   detailController?.abort();
@@ -276,6 +279,7 @@ function renderAdminView(view) {
   state.view = view;
   $('postsPanel').hidden = view !== 'posts'; $('logsPanel').hidden = view !== 'logs';
   $('reportsPanel').hidden = view !== 'reports';
+  $('blocksPanel').hidden = view !== 'blocks';
   for (const button of document.querySelectorAll('[data-admin-view]')) {
     button.setAttribute('aria-selected', String(button.dataset.adminView === view));
   }
@@ -357,6 +361,61 @@ async function loadLogs(append = false) {
     }
   }
 }
+function renderUserBlock(block) {
+  const card = element('article', 'blocked-user-card');
+  const duration = { '1d': '1일', '7d': '7일', permanent: '영구' }[block.duration] || block.duration;
+  const badges = element('div', 'badges');
+  badges.append(element('span', 'badge hidden-badge', `${duration} 차단 중`));
+  card.append(badges, element('h3', '', block.nickname || '작성자 정보 없음'),
+    element('p', 'meta', `차단 기준: ${block.targetType === 'comment' ? '댓글' : '게시물'} 작성자`),
+    element('p', 'meta', `차단 관리자: ${block.adminId}`),
+    element('p', 'meta', `차단 시각: ${formatDate(block.createdAt)}`),
+    element('p', 'meta', block.expiresAt ? `차단 만료: ${formatDate(block.expiresAt)}` : '차단 만료: 없음 (영구)'));
+  const actions = element('div', 'actions');
+  actions.append(operationButton('차단 해제', '', () => { void releaseBlock(block); }));
+  card.append(actions); $('blocksList').append(card);
+}
+async function loadBlocks(append = false) {
+  if (!storedSession() || (append && (state.blocksLoading || !state.blockCursor))) return;
+  if (!append) {
+    blocksController?.abort(); blocksController = new AbortController();
+    $('blocksList').replaceChildren(); state.blockCursor = null;
+    $('loadMoreBlocks').hidden = true; notice('blocksNotice');
+  }
+  const revision = append ? state.blockRevision : ++state.blockRevision;
+  state.blocksLoading = true; $('loadMoreBlocks').disabled = true;
+  $('blocksList').setAttribute('aria-busy', 'true'); $('blocksStatus').textContent = '차단 목록을 불러오고 있어요.';
+  const query = new URLSearchParams({ limit: '20' });
+  if (append) query.set('cursor', state.blockCursor);
+  try {
+    const result = await apiJson(`/api/admin/blocks?${query}`, { signal: blocksController.signal });
+    if (revision !== state.blockRevision) return;
+    if (!Array.isArray(result.blocks)) throw new Error('차단 목록 응답을 확인할 수 없어요.');
+    result.blocks.forEach(renderUserBlock); state.blockCursor = result.nextCursor || null;
+    $('loadMoreBlocks').hidden = !state.blockCursor;
+    const count = $('blocksList').children.length;
+    $('blocksStatus').textContent = count ? `${count}명 표시 중` : '현재 차단된 이용자가 없어요.';
+    return true;
+  } catch (error) {
+    if (revision === state.blockRevision) { showError(error, 'blocksNotice'); $('blocksStatus').textContent = '차단 목록을 불러오지 못했어요.'; }
+    return false;
+  } finally {
+    if (revision === state.blockRevision) {
+      state.blocksLoading = false; $('loadMoreBlocks').disabled = false; $('blocksList').setAttribute('aria-busy', 'false');
+    }
+  }
+}
+async function releaseBlock(block) {
+  if (state.mutation || state.loggingOut || !storedSession()) return;
+  if (!window.confirm(`“${block.nickname || '작성자'}”의 차단을 해제할까요? 같은 익명 쿠키의 사이트 접근을 다시 허용해요.`)) return;
+  mutationBusy(true); notice('blocksNotice');
+  try {
+    await apiJson(`/api/admin/blocks/${encodeURIComponent(block.id)}/unblock`, { method: 'POST' });
+    const refreshed = await loadBlocks();
+    if (refreshed && storedSession()) notice('blocksNotice', '차단을 해제했어요.', 'success');
+  } catch (error) { showError(error, 'blocksNotice'); }
+  finally { mutationBusy(false); }
+}
 async function openDetail(id) {
   detailController?.abort(); detailController = new AbortController();
   state.detailId = id; revoke(detailUrls); $('detailContent').replaceChildren(element('p', 'hint', '불러오는 중이에요'));
@@ -406,6 +465,7 @@ async function perform(target, action, duration) {
     await loadList();
     if (storedSession() && state.view === 'logs') await loadLogs();
     if (storedSession() && state.view === 'reports') await loadReports();
+    if (storedSession() && state.view === 'blocks') await loadBlocks();
     if (storedSession() && $('detailDialog').open && detailId) await openDetail(detailId);
     if (storedSession()) notice('actionNotice', action === 'block' ? '선택한 기간으로 이용자를 차단했어요.' : ['delete', 'force'].includes(action) ? '삭제했어요.' : action === 'hide' ? '숨겼어요.' : action === 'dismiss-reports' ? '신고를 반려했어요.' : '복구했어요.', 'success');
   } catch (error) { showError(error); }
@@ -498,8 +558,10 @@ document.querySelectorAll('[data-admin-view]').forEach(button => button.addEvent
   const view = button.dataset.adminView;
   renderAdminView(view);
   if ($('detailDialog').open) $('detailDialog').close();
-  if (view === 'logs') void loadLogs(); else if (view === 'reports') void loadReports(); else void loadList();
+  if (view === 'logs') void loadLogs(); else if (view === 'reports') void loadReports(); else if (view === 'blocks') void loadBlocks(); else void loadList();
 }));
+$('refreshBlocks').addEventListener('click', () => { notice('blocksNotice'); void loadBlocks(); });
+$('loadMoreBlocks').addEventListener('click', () => { void loadBlocks(true); });
 $('refreshReports').addEventListener('click', () => { void loadReports(); });
 $('loadMoreReports').addEventListener('click', () => { void loadReports(true); });
 $('reportType').addEventListener('change', () => { state.reportType = $('reportType').value; void loadReports(); });

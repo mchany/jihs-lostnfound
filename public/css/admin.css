@@ -101,4 +101,6 @@ dialog::backdrop { background: var(--admin-overlay); }
 .workspace-tabs { flex-wrap: wrap; }
 .report-card { border-top: 1px solid var(--color-rule); padding-block: 20px; }
 .report-card .actions { margin-left: 0; }
+.blocked-user-card { border-top: 1px solid var(--color-rule); padding-block: 20px; }
+.blocked-user-card .actions { margin-left: 0; }
 .badge.report-badge { color: var(--color-error); }
