@@ -58,7 +58,7 @@ WHERE id = '<확인한 차단 작업 UUID>';
 
 ## 스키마 전환과 배포 순서
 
-이번 작업은 코드·마이그레이션 작성과 커밋·푸시만 수행해요. 운영 DB·시크릿·설정·배포는 변경하지 않아요. 활성화 전 콘텐츠 DB의 실제 스키마·마이그레이션 이력과 Time Travel 북마크를 확인해 주세요.
+구현 단계에는 코드·마이그레이션 작성과 커밋·푸시만 수행했어요. 이후 사용자의 명시적 요청으로 운영 DB에 적용한 기록은 아래에 있어요. 운영 DB에서는 0003·0004를 다시 실행하지 않아요. 다른 DB 활성화 전에는 실제 스키마·마이그레이션 이력과 Time Travel 북마크를 확인해 주세요.
 
 1. 신고 스키마까지만 있는 기존 DB라면 `0003_user_blocks.sql`을 한 번 적용하고 이어서 `0004_cookie_user_blocks.sql`을 적용해요.
 2. HMAC 차단 스키마인 0003이 이미 적용된 DB는 **0004만** 적용해요. 0003을 재실행하지 않아요.
@@ -67,7 +67,7 @@ WHERE id = '<확인한 차단 작업 UUID>';
 
 0003은 원본 HMAC 차단 스키마를 보존한 이력이고, 0004가 활성 테이블을 쿠키 전용으로 교체해요. 기존 HMAC 차단 행은 `retired_hmac_user_blocks`로 옮겨 보존하지만 판정에 사용하지 않아요. 기존 `author_token`과 불변 `user_block_events`는 수정하지 않아요. HMAC과 쿠키는 역변환할 수 없으므로 기존 차단을 새 ID로 자동 승계하지 않아요. 게시물·댓글·비밀번호·사진·신고·제한 카운터는 유지해요.
 
-Pages의 Runtime 설정이 **Fail closed**인지 운영자가 확인해야 해요. Functions 할당량 소진 시에도 정적 파일이 미들웨어를 우회하지 않도록 하는 설정이에요. 이번 작업에서 설정을 조회하거나 바꾸지는 않았어요. 마이그레이션 없이 배포하면 작성·관리자·유효한 쿠키 요청이 실패할 수 있어요.
+Pages의 Runtime 설정이 **Fail closed**인지 확인해야 해요. Functions 할당량 소진 시에도 정적 파일이 미들웨어를 우회하지 않도록 하는 설정이에요. 운영 DB 적용 전 조회에서 Production은 Fail closed이고 익명 시크릿도 등록된 것을 확인했으며 설정을 변경하지 않았어요. 다른 DB에 마이그레이션 없이 배포하면 작성·관리자·유효한 쿠키 요청이 실패할 수 있어요.
 
 코드를 이전 `0d4f72d`로 롤백하면 추가 데이터·감사를 남길 수 있지만 차단 검사는 사라져요. 쿠키 전용 스키마에 구 HMAC 차단 코드를 다시 배포하면 안 돼요. `npm start` JSON 서버는 관리자 API가 없는 별도 개발 서버이므로 이 Pages 관리자 차단 기능을 제공하지 않아요.
 
@@ -76,5 +76,17 @@ Pages의 Runtime 설정이 **Fail closed**인지 운영자가 확인해야 해�
 `npm test` 전체 163개가 통과했어요. 같은 IP의 독립 쿠키, IP 변경·쿠키 갱신 후 차단 유지, 글·댓글 작성자와 수정자·신고자 구분, 1일·7일·영구 및 정확한 만료, 원문 삭제 후 차단, 재차단·감사 실패 롤백·불변 로그·병합 페이지 이동·본문과 권한·식별자 비노출을 검증해요. 유효하지 않은 쿠키는 작성 Turnstile·업로드·DB 변경 전에 거절하고 처음 방문자는 쿠키를 발급받을 수 있는 것도 확인했어요. 기존 신고·비밀번호·관리자 테스트를 유지했어요.
 
 Wrangler 4.152.0 Pages Functions 빌드를 통과했어요. 생성 번들·Node·SQLite D1 어댑터로 전체 경로 연결을 추가 검증하며, 네이티브 workerd나 운영 배포 검증과 구분해요.
+
+## 운영 스키마 적용 기록
+
+2026-10-26 17:04 KST경 사용자의 요청으로 Cloudflare 연결을 통해 적용했어요.
+
+- Pages `jihs-lostnfound` Production의 실제 `DB` 바인딩은 `jungil-lost-and-found` (`eb818f90-3064-4032-ab45-d73d87849120`)임을 확인했어요. Preview의 DB도 같은 리소스를 가리켜 스키마를 공유해요.
+- 적용 전 Time Travel bookmark: `0000010d-00000000-00005110-1ed68734b425c098f68aaa6537bf1c50`.
+- 적용 전 게시물·댓글·신고가 모두 0건이고 차단 스키마가 없어서, 저장소의 0003 다음 0004를 한 SQL 배치로 적용했어요. 총 16개 문장이 모두 성공했어요. 콘텐츠 삭제는 실행하지 않았어요.
+- 적용 후 `posts.author_token`, `post_comments.author_token`, 쿠키 전용 `user_blocks`, 이력용 `retired_hmac_user_blocks`, `user_block_events`, 인덱스와 감사·불변 트리거 5개를 확인했어요. 새 테이블은 모두 0행이며 운영 테스트 차단·감사를 넣지 않았어요.
+- 기존 요청 제한 5행의 적용 전후 값이 동일하고 사진 정리 큐 0행, 기존 신고 트리거 4개가 유지됨을 확인했어요. `PRAGMA foreign_key_check` 오류 0건, `PRAGMA quick_check` 결과 `ok`예요.
+- 기존 운영 DB에 `d1_migrations`가 없어 이전처럼 수동 적용했어요. **운영에서 0003·0004나 전체 schema.sql을 재실행하지 마세요.**
+- ADMIN_DB·R2·시크릿·Pages 설정을 변경하지 않았어요. 운영 배포 커밋은 조회 당시 `3614452`이며 코드 배포·PR·머지는 실행하지 않았어요. 새 차단 기능의 실제 활성화는 코드 머지·배포 후예요.
 
 참고: [Pages middleware](https://developers.cloudflare.com/pages/functions/middleware/), [라우팅·Fail closed](https://developers.cloudflare.com/pages/functions/routing/), [D1 Sessions](https://developers.cloudflare.com/d1/worker-api/d1-database/).
