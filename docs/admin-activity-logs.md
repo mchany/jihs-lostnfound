@@ -27,7 +27,7 @@
 
 이 방식은 예약 작업이 아니므로 만료 순간에 DB 쓰기가 일어나지는 않아요. 다음 유효한 관리자 로그 조회 때 저장돼요. 로그인·로그아웃 필터에도 포함되며 만료 후에는 기존처럼 401로 거부해요. 배포 전에 발급한 세션은 발급 정보가 없으므로 소급 기록하지 않아요. 브라우저 종료·다른 사유의 401·계정 비활성화를 세션 만료로 기록하지 않아요. 서명 키를 교체해도 이미 저장된 발급 정보는 예정된 만료 시각에 만료로 정산되며, 키 교체 시각의 로그아웃을 뜻하지 않아요.
 
-#### 배포 전 필수 마이그레이션 (이번 변경에서는 원격 미실행)
+#### 배포 전 필수 마이그레이션 (운영 적용 완료)
 
 `cloudflare/admin/migrations/0004_admin_session_expiry.sql`을 **코드 배포 전에 ADMIN_DB에 한 번** 적용해야 해요. 콘텐츠 DB의 같은 번호 마이그레이션과는 별개예요. 기존 0001~0003이나 전체 schema.sql을 재실행하지 않아요. 새 테이블이 없으면 관리자 API는 503으로 닫히며 공개 API에는 영향을 주지 않아요.
 
@@ -41,7 +41,9 @@ CREATE TABLE admin_session_expiries (
 CREATE INDEX admin_session_expiries_time_idx ON admin_session_expiries (expires_at);
 ```
 
-운영자가 SQL과 기존 스키마를 확인하고 원격 쓰기를 승인한 뒤 적용하는 명령이에요. 이번 브랜치 작업은 원격 적용·Production 배포를 하지 않아요.
+운영 ADMIN_DB에는 2026-10-26 사용자 승인 후 적용을 완료했어요. 테이블과 인덱스 생성, 기존 계정 1개·원본 감사 33개·활동 로그 21개·세션 차단 1개와 TOTP 상태 보존을 읽기 전용으로 확인했어요. **이 운영 DB에는 0004를 재실행하지 않아요.** 공개 DB·R2·시크릿은 변경하지 않았어요. 코드 반영은 PR 검토·머지 후이며 이번 작업에서 Production 코드 배포를 실행하지 않아요.
+
+아래는 다른 DB에서 운영자가 SQL과 기존 스키마를 확인하고 원격 쓰기를 승인한 뒤 한 번 적용하는 명령이에요.
 
 ```sh
 npx wrangler d1 execute ADMIN_DB --env production --remote --file cloudflare/admin/migrations/0004_admin_session_expiry.sql
