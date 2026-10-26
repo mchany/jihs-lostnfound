@@ -44,6 +44,18 @@ writeFile(posts);
 
 export async function getPosts() { return posts; }
 export async function findPost(id) { return posts.find(post => post.id === id) || null; }
+export function reportContent(postId, commentId, reporter) {
+  const post = posts.find(item => item.id === postId && !item.hidden);
+  const target = commentId ? post?.comments?.find(comment => comment.id === commentId && !comment.hidden) : post;
+  const error = (status, message) => Object.assign(new Error(message), { status });
+  if (!target) throw error(404, '신고할 항목을 찾을 수 없어요.');
+  const reporters = target.reporters || [];
+  if (reporters.includes(reporter)) throw error(409, '이미 신고한 항목이에요.');
+  target.reporters = [...reporters, reporter];
+  target.reportCount = Number(target.reportCount || 0) + 1;
+  if (target.reportCount >= 3) { target.hidden = true; target.hiddenAt = new Date().toISOString(); target.reportHidden = true; }
+  writeFile(posts);
+}
 export async function insertPost(post) { posts = [post, ...posts]; writeFile(posts); return posts; }
 export async function replacePost(id, updatedPost) {
   posts = posts.map(post => post.id === id ? updatedPost : post);

@@ -65,13 +65,14 @@ export async function listAdminLogs(request, context) {
     values.push(createdAt, createdAt, id);
   }
   const [result, pending] = await Promise.all([
-    db.prepare(`SELECT id, event_type, actor_id, target_type, target_id, target_text, created_at
+    db.prepare(`SELECT id, event_type, actor_id, target_type, target_id, target_text, created_at,
+      (SELECT a.event_type FROM admin_actions a WHERE a.id = admin_audit_events.id) AS source_event_type
       FROM admin_audit_events ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
       ORDER BY created_at DESC, id DESC LIMIT ?`).bind(...values, limit + 1).all(),
     db.prepare('SELECT COUNT(*) AS n FROM admin_actions WHERE status = ?').bind('pending').first()
   ]);
   const rows = result.results || [], page = rows.slice(0, limit);
-  return adminJson({ logs: page.map(row => ({ id: row.id, eventType: row.event_type, adminId: row.actor_id,
+  return adminJson({ logs: page.map(row => ({ id: row.id, eventType: row.source_event_type === 'report_dismiss' ? 'report_dismiss' : row.event_type, adminId: row.actor_id,
     targetType: row.target_type, targetId: row.target_id, targetText: row.target_text, createdAt: row.created_at })),
   nextCursor: rows.length > limit ? encodeCursor(page.at(-1)) : null, unconfirmedCount: Number(pending?.n || 0) });
 }

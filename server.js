@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword } from './server/security.js';
-import { getPosts, findPost, insertPost, replacePost, removePost, appendComment, findComment, replaceComment, removeComment, savePhoto, removePhoto } from './server/storage.js';
+import { getPosts, findPost, insertPost, replacePost, removePost, appendComment, findComment, replaceComment, removeComment, savePhoto, removePhoto, reportContent } from './server/storage.js';
 import { validatePost, validateComment, validateCommentCredentials } from './server/validation.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -13,17 +13,18 @@ const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 function publicPost(post) {
-  const { passwordSalt, passwordHash, comments, detailedDescription, ...summary } = post;
-  return { ...summary, commentCount: Array.isArray(comments) ? comments.length : 0 };
+  const { passwordSalt, passwordHash, comments, detailedDescription, reporters, reportCount, reportHidden, hidden, hiddenAt, ...summary } = post;
+  return { ...summary, commentCount: Array.isArray(comments) ? comments.filter(comment => !comment.hidden).length : 0 };
 }
 function publicComment(comment) {
-  const { passwordSalt, passwordHash, ...result } = comment;
+  const { passwordSalt, passwordHash, reporters, reportCount, reportHidden, hidden, hiddenAt, ...result } = comment;
   return result;
 }
 function detailedPost(post) {
-  const { passwordSalt, passwordHash, ...result } = post;
-  return { ...result, comments: (post.comments || []).map(publicComment) };
+  return { ...publicPost(post), detailedDescription: post.detailedDescription || '', comments: (post.comments || []).filter(comment => !comment.hidden).map(publicComment) };
 }
+const visiblePosts = async () => (await getPosts()).filter(post => !post.hidden).map(publicPost);
+const localReportLimits = new Map();
 function send(res, status, payload) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -134,6 +135,24 @@ function serveStatic(res, pathname) {
 async function route(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
+  if (pathname.startsWith('/uploads/')) {
+    if ((await getPosts()).some(post => post.hidden && post.photo === pathname)) return fail(res, 404, '사진을 찾을 수 없어요.');
+  }
+  const report = /^\/api\/posts\/([0-9a-f-]+)(?:\/comments\/([0-9a-f-]+))?\/report$/i.exec(pathname);
+  if (report) {
+    if (req.method !== 'POST') return fail(res, 405, '지원하지 않는 요청이에요.');
+    if (req.headers.origin !== url.origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) return fail(res, 403, '같은 사이트에서 다시 신고해 주세요.');
+    const client = req.headers['x-report-client'] || '';
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(client)) return fail(res, 400, '신고 정보를 확인해 주세요.');
+    const now = Date.now();
+    for (const [key, value] of localReportLimits) if (value.resetAt <= now) localReportLimits.delete(key);
+    const network = req.socket.remoteAddress || 'local';
+    const limit = localReportLimits.get(network) || { count: 0, resetAt: now + 3600000 };
+    limit.count++; localReportLimits.set(network, limit);
+    if (limit.count > 20) return fail(res, 429, '신고 요청이 많아요. 한 시간 뒤 다시 시도해 주세요.');
+    reportContent(report[1], report[2] || null, crypto.createHash('sha256').update(client.toLowerCase()).digest('hex'));
+    return send(res, 201, { ok: true });
+  }
 
   if (pathname === '/api/config' && req.method === 'GET') {
     return send(res, 200, {
@@ -142,7 +161,7 @@ async function route(req, res) {
     });
   }
   if (pathname === '/api/posts' && req.method === 'GET') {
-    return send(res, 200, { posts: (await getPosts()).map(publicPost) });
+    return send(res, 200, { posts: await visiblePosts() });
   }
   if (pathname === '/api/posts' && req.method === 'POST') {
     const body = await readBody(req);
@@ -162,14 +181,14 @@ async function route(req, res) {
       photo, comments: [], resolved: false, createdAt: now, updatedAt: now, ...passwordFields
     };
     await insertPost(post);
-    return send(res, 201, { posts: (await getPosts()).map(publicPost) });
+    return send(res, 201, { posts: await visiblePosts() });
   }
 
   const match = pathname.match(/^\/api\/posts\/([0-9a-f-]+)(?:\/(verify|resolve|comments)(?:\/([0-9a-f-]+))?)?$/i);
   if (match) {
     const [, id, action, commentId] = match;
     const post = await findPost(id);
-    if (!post) return fail(res, 404, '게시물을 찾을 수 없어요.');
+    if (!post || post.hidden) return fail(res, 404, '게시물을 찾을 수 없어요.');
 
     if (!action && req.method === 'GET') return send(res, 200, { post: detailedPost(post) });
     if (action === 'verify' && req.method === 'POST') {
@@ -183,7 +202,7 @@ async function route(req, res) {
       if (typeof body.resolved !== 'boolean') return fail(res, 400, '변경할 상태를 확인해 주세요.');
       if (!await verifyPassword(String(body.password || ''), post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
       await replacePost(id, { ...post, resolved: body.resolved, updatedAt: new Date().toISOString() });
-      return send(res, 200, { posts: (await getPosts()).map(publicPost) });
+      return send(res, 200, { posts: await visiblePosts() });
     }
     if (action === 'comments' && req.method === 'POST' && !commentId) {
 
@@ -191,12 +210,12 @@ async function route(req, res) {
       const passwordFields = await hashPassword(input.password);
       const { password, ...commentFields } = input;
       const created = { id: cryptoRandomId(), ...commentFields, ...passwordFields, createdAt: new Date().toISOString() };
-      const comments = (await appendComment(id, created)).map(publicComment);
+      const comments = (await appendComment(id, created)).filter(comment => !comment.hidden).map(publicComment);
       return send(res, 201, { comments });
     }
     if (action === 'comments' && commentId) {
       const comment = await findComment(id, commentId);
-      if (!comment) return fail(res, 404, '댓글을 찾을 수 없어요.');
+      if (!comment || comment.hidden) return fail(res, 404, '댓글을 찾을 수 없어요.');
       const body = await readBody(req);
       const credentials = validateCommentCredentials(body);
       const passwordValid = await verifyPassword(credentials.password, comment);
@@ -204,10 +223,10 @@ async function route(req, res) {
       if (req.method === 'PUT') {
         const input = validateComment(body);
         const updated = { ...comment, content: input.content, updatedAt: new Date().toISOString() };
-        return send(res, 200, { comments: (await replaceComment(id, updated)).map(publicComment) });
+        return send(res, 200, { comments: (await replaceComment(id, updated)).filter(comment => !comment.hidden).map(publicComment) });
       }
       if (req.method === 'DELETE') {
-        return send(res, 200, { comments: (await removeComment(id, commentId)).map(publicComment) });
+        return send(res, 200, { comments: (await removeComment(id, commentId)).filter(comment => !comment.hidden).map(publicComment) });
       }
     }
     if (!action && req.method === 'PUT') {
@@ -225,12 +244,12 @@ async function route(req, res) {
       };
       await replacePost(id, updated);
       if (post.photo && post.photo !== photo) await removePhoto(post.photo);
-      return send(res, 200, { posts: (await getPosts()).map(publicPost) });
+      return send(res, 200, { posts: await visiblePosts() });
     }
     if (!action && req.method === 'DELETE') {
       const body = await readBody(req);
       if (!await verifyPassword(String(body.password || ''), post)) return fail(res, 403, '비밀번호가 맞지 않아요.');
-      return send(res, 200, { posts: (await removePost(id)).map(publicPost) });
+      return send(res, 200, { posts: (await removePost(id)).filter(post => !post.hidden).map(publicPost) });
     }
   }
 

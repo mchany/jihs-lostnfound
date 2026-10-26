@@ -8,8 +8,8 @@ const WAIT_MESSAGE = '숨김 후 7일이 지나야 영구 삭제할 수 있어�
 const POST_COLUMNS = `p.id, p.type, p.item, p.nickname, p.location, p.storage,
   p.found_date, p.found_time, p.lost_date, p.lost_time, p.simple_description,
   p.detailed_description, p.photo, p.created_at, p.updated_at,
-  p.resolved, p.resolved_at, p.hidden, p.hidden_at`;
-const COMMENT_COLUMNS = 'id, post_id, nickname, content, created_at, hidden, hidden_at';
+  p.resolved, p.resolved_at, p.hidden, p.hidden_at, p.report_count, p.report_hidden`;
+const COMMENT_COLUMNS = 'id, post_id, nickname, content, created_at, hidden, hidden_at, report_count, report_hidden';
 
 function invalid(message = '요청 정보를 확인해 주세요.') { return new AdminError(400, message); }
 function missing(type) { return new AdminError(404, type === 'post' ? '게시물을 찾을 수 없어요.' : '댓글을 찾을 수 없어요.'); }
@@ -32,7 +32,7 @@ function postResult(row, detail = false) {
     simpleDescription: row.simple_description, photo: row.photo,
     createdAt: row.created_at, updatedAt: row.updated_at,
     resolved: Boolean(row.resolved), resolvedAt: row.resolved_at,
-    hidden: Boolean(row.hidden), hiddenAt: row.hidden_at,
+    hidden: Boolean(row.hidden), hiddenAt: row.hidden_at, reportCount: row.report_count, reportHidden: Boolean(row.report_hidden),
     deletableAfter: deletionTime(row), commentCount: Number(row.comment_count || 0)
   };
   if (detail) post.detailedDescription = row.detailed_description;
@@ -40,7 +40,7 @@ function postResult(row, detail = false) {
 }
 function commentResult(row) {
   return { id: row.id, postId: row.post_id, nickname: row.nickname, content: row.content,
-    createdAt: row.created_at, hidden: Boolean(row.hidden), hiddenAt: row.hidden_at,
+    createdAt: row.created_at, hidden: Boolean(row.hidden), hiddenAt: row.hidden_at, reportCount: row.report_count, reportHidden: Boolean(row.report_hidden),
     deletableAfter: deletionTime(row) };
 }
 
@@ -91,6 +91,37 @@ async function listPosts(db, url) {
     nextCursor: rows.length > limit ? encodeCursor(page.at(-1)) : null });
 }
 
+async function listReports(db, url) {
+  const kind = url.searchParams.get('type') || 'all';
+  if (!['all', 'post', 'comment'].includes(kind)) throw invalid('신고 종류가 올바르지 않아요.');
+  const input = url.searchParams.get('limit');
+  if (input !== null && (!/^\d{1,9}$/.test(input) || Number(input) < 1)) throw invalid('조회 개수가 올바르지 않아요.');
+  const limit = Math.min(Number(input || 20), 50);
+  const conditions = [], values = [];
+  if (kind !== 'all') { conditions.push('target_type = ?'); values.push(kind); }
+  if (url.searchParams.has('cursor')) {
+    const [createdAt, id] = decodeCursor(url.searchParams.get('cursor'));
+    conditions.push('(created_at < ? OR (created_at = ? AND id < ?))');
+    values.push(createdAt, createdAt, id);
+  }
+  const result = await db.prepare(`SELECT * FROM (
+    SELECT 'post' AS target_type, id, id AS post_id, item AS title, nickname,
+      simple_description AS content, detailed_description, created_at, hidden, hidden_at, report_count, report_hidden,
+      hidden AS parent_hidden FROM posts WHERE report_count > 0
+    UNION ALL
+    SELECT 'comment', c.id, c.post_id, p.item, c.nickname, c.content, '', c.created_at,
+      c.hidden, c.hidden_at, c.report_count, c.report_hidden, p.hidden
+      FROM post_comments c JOIN posts p ON p.id = c.post_id WHERE c.report_count > 0
+    ) ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
+    ORDER BY created_at DESC, id DESC LIMIT ?`).bind(...values, limit + 1).all();
+  const rows = result.results || [], page = rows.slice(0, limit);
+  return adminJson({ reports: page.map(row => ({ id: row.id, type: row.target_type, postId: row.post_id,
+    title: row.title, nickname: row.nickname, content: row.content, detailedDescription: row.detailed_description,
+    createdAt: row.created_at, hidden: Boolean(row.hidden), hiddenAt: row.hidden_at,
+    reportCount: row.report_count, reportHidden: Boolean(row.report_hidden), parentHidden: Boolean(row.parent_hidden) })),
+    nextCursor: rows.length > limit ? encodeCursor(page.at(-1)) : null });
+}
+
 async function detailPost(db, id) {
   const row = await db.prepare(`SELECT ${POST_COLUMNS},
     (SELECT COUNT(c.id) FROM post_comments c WHERE c.post_id = p.id) AS comment_count
@@ -102,28 +133,32 @@ async function detailPost(db, id) {
 }
 
 
-async function setHidden(db, adminDb, type, id, hidden, nowMs, actorId) {
+async function setHidden(db, adminDb, type, id, hidden, nowMs, actorId, dismiss = false) {
   // Table identifiers come solely from this fixed allowlist, never request data.
   const table = type === 'post' ? 'posts' : 'post_comments';
   const textColumn = type === 'post' ? 'item' : 'content';
-  const row = await db.prepare(`SELECT id, hidden, hidden_at, ${textColumn} AS target_text
+  const row = await db.prepare(`SELECT id, hidden, hidden_at, report_count, report_hidden, ${textColumn} AS target_text
     FROM ${table} WHERE id = ? LIMIT ?`).bind(id, 1).first();
   if (!row) throw missing(type);
+  if (dismiss && row.report_count === 0) throw new AdminError(409, '이미 검토한 신고예요. 목록을 새로고침해 주세요.');
   const action = hidden ? 'hide' : 'unhide';
   // Record intent before changing content; the final immutable event follows completion.
-  const auditId = await recordAdminAction(adminDb, action, type, id, 'pending', actorId, action, row.target_text);
+  const auditId = await recordAdminAction(adminDb, action, type, id, 'pending', actorId, dismiss ? 'report_dismiss' : action, row.target_text);
   const timestamp = new Date(nowMs).toISOString();
   const statement = hidden
-    ? db.prepare(`UPDATE ${table} SET hidden = ?, hidden_at =
+    ? db.prepare(`UPDATE ${table} SET hidden = ?, report_hidden = 0, hidden_at =
         CASE WHEN hidden = ? THEN COALESCE(hidden_at, ?) ELSE ? END
-        WHERE id = ? AND hidden = ? AND hidden_at IS ? AND ${textColumn} IS ?`)
-      .bind(1, 1, timestamp, timestamp, id, row.hidden, row.hidden_at, row.target_text)
-    : db.prepare(`UPDATE ${table} SET hidden = ?, hidden_at = ?
-        WHERE id = ? AND hidden = ? AND hidden_at IS ? AND ${textColumn} IS ?`)
-      .bind(0, null, id, row.hidden, row.hidden_at, row.target_text);
+        WHERE id = ? AND hidden = ? AND hidden_at IS ? AND ${textColumn} IS ? AND report_count = ? AND report_hidden = ?`)
+      .bind(1, 1, timestamp, timestamp, id, row.hidden, row.hidden_at, row.target_text, row.report_count, row.report_hidden)
+    : db.prepare(`UPDATE ${table} SET hidden = ?, hidden_at = ?, report_count = 0, report_hidden = 0
+        WHERE id = ? AND hidden = ? AND hidden_at IS ? AND ${textColumn} IS ? AND report_count = ? AND report_hidden = ?`)
+      .bind(dismiss && !row.report_hidden ? row.hidden : 0, dismiss && !row.report_hidden ? row.hidden_at : null,
+        id, row.hidden, row.hidden_at, row.target_text, row.report_count, row.report_hidden);
   try {
     const result = await statement.run();
-    if (Number(result.meta?.changes) !== 1) {
+    // D1 includes report-review trigger writes in changes; the unique target is
+    // changed iff the count is positive. Zero still detects a stale snapshot.
+    if (!(Number(result.meta?.changes) > 0)) {
       const current = await db.prepare(`SELECT id FROM ${table} WHERE id = ? LIMIT ?`).bind(id, 1).first();
       if (!current) throw missing(type);
       throw new AdminError(409, '항목이 변경되었어요. 다시 시도해 주세요.');
@@ -162,7 +197,8 @@ async function deleteItem(db, adminDb, images, type, id, force, nowMs, actorId) 
   const auditId = await recordAdminAction(adminDb, action, type, id, 'pending', actorId, action, row.target_text);
   try {
     const result = await statement.run();
-    if (Number(result.meta?.changes) !== 1) {
+    // Cascaded comments/reports also count in D1's total changes.
+    if (!(Number(result.meta?.changes) > 0)) {
       const current = await db.prepare(`SELECT id FROM ${table} WHERE id = ? LIMIT ?`).bind(id, 1).first();
       if (!current) throw missing(type);
       throw new AdminError(409, force ? '항목이 변경되었어요. 다시 시도해 주세요.' : WAIT_MESSAGE);
@@ -216,19 +252,20 @@ export async function handleModerationRequest(request, env) {
     const path = url.pathname.replace(/\/$/, '');
     const nowMs = Date.now();
     if (path === '/api/admin/posts' && request.method === 'GET') return await listPosts(db, url);
+    if (path === '/api/admin/reports' && request.method === 'GET') return await listReports(db, url);
     const photo = /^\/api\/admin\/uploads\/([^/]+)$/.exec(path);
     if (photo && request.method === 'GET') {
       let filename;
       try { filename = decodeURIComponent(photo[1]); } catch { throw invalid('사진 파일명이 올바르지 않아요.'); }
       return await adminPhoto(env.IMAGES, filename);
     }
-    const match = /^\/api\/admin\/(posts|comments)\/([^/]+)(?:\/(hide|unhide))?$/.exec(path);
+    const match = /^\/api\/admin\/(posts|comments)\/([^/]+)(?:\/(hide|unhide|dismiss-reports))?$/.exec(path);
     if (!match) return adminJson({ error: '요청한 경로를 찾을 수 없어요.' }, 404);
     const [, resource, inputId, action] = match;
     const id = validateId(inputId);
     const type = resource === 'posts' ? 'post' : 'comment';
     if (!action && type === 'post' && request.method === 'GET') return await detailPost(db, id);
-    if (action && request.method === 'POST') return await setHidden(db, adminDb, type, id, action === 'hide', nowMs, actorId);
+    if (action && request.method === 'POST') return await setHidden(db, adminDb, type, id, action === 'hide', nowMs, actorId, action === 'dismiss-reports');
     if (!action && request.method === 'DELETE') return await deleteItem(db, adminDb, env.IMAGES, type, id, url.searchParams.get('force') === '1', nowMs, actorId);
     return adminJson({ error: '지원하지 않는 요청이에요.' }, 405);
   } catch (error) {

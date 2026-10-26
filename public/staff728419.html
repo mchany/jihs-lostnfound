@@ -64,6 +64,7 @@
       <p id="actionNotice" class="notice" role="status" aria-live="polite"></p>
       <div class="tabs workspace-tabs" role="tablist" aria-label="관리자 도구">
         <button id="postsViewTab" type="button" role="tab" aria-selected="true" aria-controls="postsPanel" data-admin-view="posts">게시물 관리</button>
+        <button id="reportsViewTab" type="button" role="tab" aria-selected="false" aria-controls="reportsPanel" data-admin-view="reports">신고 검토</button>
         <button id="logsViewTab" type="button" role="tab" aria-selected="false" aria-controls="logsPanel" data-admin-view="logs">활동 로그</button>
       </div>
       <section id="postsPanel" role="tabpanel" aria-labelledby="postsViewTab">
@@ -82,6 +83,16 @@
       <div class="list-heading"><h2>게시물</h2><p id="listStatus" role="status" aria-live="polite"></p></div>
       <div id="postList" role="tabpanel" aria-labelledby="tabAll"></div>
       <button id="loadMore" class="button more-button" type="button" hidden>더 보기</button>
+      </section>
+      <section id="reportsPanel" role="tabpanel" aria-labelledby="reportsViewTab" hidden>
+        <div class="log-heading"><h2>신고 검토</h2><button id="refreshReports" class="button quiet" type="button">새로고침</button></div>
+        <p class="hint">신고가 3회 누적되면 자동으로 숨겨져요. 신고 반려는 횟수를 초기화하고 자동 숨김을 해제해요. 관리자가 직접 숨긴 상태는 유지돼요. 숨김 복구는 신고 횟수와 숨김을 모두 해제해요.</p>
+        <label class="sr-only" for="reportType">신고 대상</label>
+        <select id="reportType" class="log-category"><option value="all">게시물·댓글 전체</option><option value="post">게시물</option><option value="comment">댓글</option></select>
+        <p id="reportNotice" class="notice" role="status" aria-live="polite"></p>
+        <p id="reportStatus" class="hint" role="status" aria-live="polite"></p>
+        <div id="reportList"></div>
+        <button id="loadMoreReports" class="button more-button" type="button" hidden>더 보기</button>
       </section>
       <section id="logsPanel" role="tabpanel" aria-labelledby="logsViewTab" hidden>
         <div class="log-heading"><h2>활동 로그</h2><button id="refreshLogs" class="button quiet" type="button">새로고침</button></div>

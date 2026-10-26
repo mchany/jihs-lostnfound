@@ -3,8 +3,9 @@ import { formatAdminLog } from './admin-log-format.js';
 const SESSION_KEY = 'jihs-admin-session';
 const $ = id => document.getElementById(id);
 const state = { expiresAt: 0, epoch: 0, revision: 0, cursor: null, status: 'all', query: '', loading: false, mutation: false, detailId: null, forceTarget: null, adminId: '', authView: 'login' };
-let listController, detailController, authController, logsController;
+let listController, detailController, authController, logsController, reportsController;
 Object.assign(state, { view: 'posts', logCursor: null, logCategory: 'all', logRevision: 0, logsLoading: false, loggingOut: false });
+Object.assign(state, { reportCursor: null, reportType: 'all', reportRevision: 0, reportsLoading: false });
 // A registration grant lives only in this page's memory, never in storage/DOM.
 let registrationToken = '', registrationExpiresAt = 0;
 const listUrls = new Set(), detailUrls = new Set(), deletionControls = new Set();
@@ -54,6 +55,8 @@ function sessionEnded(message = '세션이 만료됐어요. 다시 로그인해 
   state.forceTarget = null;
   state.cursor = null;
   state.logCursor = null; state.logRevision++; state.logsLoading = false;
+  state.reportCursor = null; state.reportRevision++; state.reportsLoading = false;
+  reportsController?.abort(); $('reportList').replaceChildren(); notice('reportNotice'); $('reportStatus').textContent = '';
   listController?.abort();
   detailController?.abort();
   logsController?.abort(); $('activityLog').replaceChildren(); notice('logNotice'); $('logStatus').textContent = '';
@@ -69,7 +72,7 @@ function sessionEnded(message = '세션이 만료됐어요. 다시 로그인해 
 }
 function endedError() { return Object.assign(new Error('Session ended'), { name: 'SessionEnded' }); }
 function failureMessage(status) {
-  if (status === 409) return '숨김 후 7일이 지나야 영구 삭제할 수 있어요. 항목이 변경됐다면 다시 확인해 주세요.';
+  if (status === 409) return '항목이 변경되었거나 아직 삭제할 수 없어요. 목록을 새로고침하고 다시 확인해 주세요.';
   if (status === 403) return '요청 출처를 확인할 수 없어요. 같은 사이트에서 다시 접속해 주세요.';
   if (status === 404) return '항목을 찾을 수 없어요. 목록을 새로 불러와 주세요.';
   if (status === 503) return '관리자 기능이 설정되지 않았거나 인증 서비스를 사용할 수 없어요.';
@@ -247,8 +250,55 @@ async function loadList(append = false) {
 function renderAdminView(view) {
   state.view = view;
   $('postsPanel').hidden = view !== 'posts'; $('logsPanel').hidden = view !== 'logs';
+  $('reportsPanel').hidden = view !== 'reports';
   for (const button of document.querySelectorAll('[data-admin-view]')) {
     button.setAttribute('aria-selected', String(button.dataset.adminView === view));
+  }
+}
+function renderReport(report) {
+  const card = element('article', 'report-card');
+  const badges = element('div', 'badges');
+  badges.append(element('span', 'badge', report.type === 'post' ? '게시물' : '댓글'), element('span', 'badge report-badge', `신고 ${Number(report.reportCount)}회`));
+  if (report.hidden) badges.append(element('span', 'badge hidden-badge', report.reportHidden ? '신고로 자동 숨김' : '관리자 숨김'));
+  else badges.append(element('span', 'badge', '공개 중'));
+  card.append(badges, element('h3', '', report.title), element('p', 'meta', `${report.nickname} / ${formatDate(report.createdAt)}`),
+    element('p', 'detail-text', report.content), element('p', 'detail-text', report.detailedDescription || ''));
+  if (report.type === 'comment' && report.parentHidden) card.append(element('p', 'hint', '원 게시물도 숨겨져 있어요. 댓글 복구 후에도 원 게시물이 복구되어야 공개돼요.'));
+  const actions = element('div', 'actions');
+  const target = { ...report, label: report.type === 'comment' ? `${report.title}의 댓글 (${report.nickname})` : report.title };
+  actions.append(operationButton('원 게시물 보기', '', () => openDetail(report.postId)),
+    operationButton('신고 반려', '', () => {
+      if (window.confirm(`“${target.label}”의 신고를 반려할까요? 신고 횟수를 초기화하고 자동 숨김을 해제해요.`)) void perform(target, 'dismiss-reports');
+    }));
+  if (report.hidden) actions.append(operationButton('숨김 복구', '', () => {
+    if (window.confirm(`“${target.label}”을 복구할까요? 신고 횟수도 초기화돼요.`)) void perform(target, 'unhide');
+  }));
+  actions.append(operationButton('영구 삭제', 'danger', () => openForce(target)));
+  card.append(actions); $('reportList').append(card);
+}
+async function loadReports(append = false) {
+  if (!storedSession() || (append && (state.reportsLoading || !state.reportCursor))) return;
+  if (!append) {
+    reportsController?.abort(); reportsController = new AbortController();
+    $('reportList').replaceChildren(); state.reportCursor = null;
+  }
+  const revision = append ? state.reportRevision : ++state.reportRevision;
+  state.reportsLoading = true; $('loadMoreReports').disabled = true;
+  $('reportList').setAttribute('aria-busy', 'true'); $('reportStatus').textContent = '신고를 불러오고 있어요.';
+  notice('reportNotice');
+  const query = new URLSearchParams({ type: state.reportType, limit: '20' });
+  if (append) query.set('cursor', state.reportCursor);
+  try {
+    const result = await apiJson(`/api/admin/reports?${query}`, { signal: reportsController.signal });
+    if (revision !== state.reportRevision) return;
+    if (!Array.isArray(result.reports)) throw new Error('신고 목록 응답을 확인할 수 없어요.');
+    result.reports.forEach(renderReport); state.reportCursor = result.nextCursor || null;
+    $('loadMoreReports').hidden = !state.reportCursor;
+    const count = $('reportList').children.length;
+    $('reportStatus').textContent = count ? `${count}개 표시 중` : '검토할 신고가 없어요.';
+  } catch (error) { if (revision === state.reportRevision) showError(error, 'reportNotice'); }
+  finally {
+    if (revision === state.reportRevision) { state.reportsLoading = false; $('loadMoreReports').disabled = false; $('reportList').setAttribute('aria-busy', 'false'); }
   }
 }
 async function loadLogs(append = false) {
@@ -326,8 +376,9 @@ async function perform(target, action) {
     if (target.type === 'post' && ['delete', 'force'].includes(action) && detailId === target.id) $('detailDialog').close();
     await loadList();
     if (storedSession() && state.view === 'logs') await loadLogs();
+    if (storedSession() && state.view === 'reports') await loadReports();
     if (storedSession() && $('detailDialog').open && detailId) await openDetail(detailId);
-    if (storedSession()) notice('actionNotice', ['delete', 'force'].includes(action) ? '삭제했어요.' : action === 'hide' ? '숨겼어요.' : '복구했어요.', 'success');
+    if (storedSession()) notice('actionNotice', ['delete', 'force'].includes(action) ? '삭제했어요.' : action === 'hide' ? '숨겼어요.' : action === 'dismiss-reports' ? '신고를 반려했어요.' : '복구했어요.', 'success');
   } catch (error) { showError(error); }
   finally { mutationBusy(false); }
 }
@@ -418,8 +469,11 @@ document.querySelectorAll('[data-admin-view]').forEach(button => button.addEvent
   const view = button.dataset.adminView;
   renderAdminView(view);
   if ($('detailDialog').open) $('detailDialog').close();
-  if (view === 'logs') void loadLogs(); else void loadList();
+  if (view === 'logs') void loadLogs(); else if (view === 'reports') void loadReports(); else void loadList();
 }));
+$('refreshReports').addEventListener('click', () => { void loadReports(); });
+$('loadMoreReports').addEventListener('click', () => { void loadReports(true); });
+$('reportType').addEventListener('change', () => { state.reportType = $('reportType').value; void loadReports(); });
 $('refreshLogs').addEventListener('click', () => { void loadLogs(); });
 $('loadMoreLogs').addEventListener('click', () => { void loadLogs(true); });
 $('logCategory').addEventListener('change', () => { state.logCategory = $('logCategory').value; void loadLogs(); });

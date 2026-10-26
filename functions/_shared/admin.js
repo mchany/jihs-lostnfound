@@ -302,7 +302,8 @@ export async function recordAdminAction(adminDb, action, targetType, targetId, s
 export async function updateAdminActionStatus(adminDb, id, status) {
   if (!['pending', 'ok', 'failed'].includes(status) || typeof id !== 'string') throw new Error('Invalid admin audit update');
   const result = await adminDb.prepare('UPDATE admin_actions SET status = ? WHERE id = ?').bind(status, id).run();
-  if (Number(result.meta?.changes) !== 1) throw new Error('Admin audit entry not found');
+  // Successful completion can also insert an activity event through a trigger.
+  if (!(Number(result.meta?.changes) > 0)) throw new Error('Admin audit entry not found');
 }
 
 // Recheck locks inside each transactional batch: concurrent requests cannot extend
