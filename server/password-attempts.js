@@ -13,14 +13,22 @@ export class PasswordAttemptError extends Error {
 export function passwordStorageError() {
   return new PasswordAttemptError(503, '비밀번호 확인을 일시적으로 사용할 수 없어요. 잠시 후 다시 시도해 주세요.', 'PASSWORD_CHECK_UNAVAILABLE');
 }
-export async function passwordAttemptKeys(secret, address, type, id) {
-  if (typeof secret !== 'string' || secret.length < 32 || !['post', 'comment'].includes(type)
-    || typeof id !== 'string' || !/^[a-f0-9-]{1,64}$/i.test(id)
-    || typeof address !== 'string' || !address || address.length > 128) throw passwordStorageError();
+async function passwordSigner(secret) {
+  if (typeof secret !== 'string' || secret.length < 32) throw passwordStorageError();
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const digest = async parts => [...new Uint8Array(await crypto.subtle.sign('HMAC', key,
+  return async parts => [...new Uint8Array(await crypto.subtle.sign('HMAC', key,
     encoder.encode(JSON.stringify([PASSWORD_PREFIX, ...parts]))))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+export async function passwordNetworkToken(secret, address) {
+  if (typeof address !== 'string' || !address || address.length > 128) throw passwordStorageError();
+  const digest = await passwordSigner(secret);
+  return PASSWORD_PREFIX + 'network:' + await digest(['network', address]);
+}
+export async function passwordAttemptKeys(secret, address, type, id) {
+  if (!['post', 'comment'].includes(type) || typeof id !== 'string' || !/^[a-f0-9-]{1,64}$/i.test(id)
+    || typeof address !== 'string' || !address || address.length > 128) throw passwordStorageError();
+  const digest = await passwordSigner(secret);
   const target = [type, id.toLowerCase()];
   const [pair, network, failure] = await Promise.all([
     digest(['pair', address, ...target]), digest(['network', address]), digest(['failure', ...target])

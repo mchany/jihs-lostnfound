@@ -12,7 +12,7 @@ test('public list, create, detail and exact TEST-row cleanup keep their response
     PASSWORD_PEPPER: 'public-api-unit-test-fixture-not-a-real-secret', TURNSTILE_SECRET_KEY: 'test-only' };
   t.mock.method(globalThis, 'fetch', async () => Response.json({ success: true, action: 'post_create', hostname: 'public-test.invalid' }));
   const request = (path, method = 'GET', body) => onRequest({ env, request: new Request(`https://public-test.invalid${path}`, {
-    method, ...(body ? { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } } : {})
+    method, headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.10' }, ...(body ? { body: JSON.stringify(body) } : {})
   }) });
   const before = DB.sqlite.prepare('SELECT COUNT(*) AS n FROM posts').get().n;
   assert.equal((await request('/api/posts')).status, 200);

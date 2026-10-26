@@ -152,9 +152,8 @@ test('registered login and logout use the chosen administrator ID, with no login
   assert.ok(events.every(row => row.actor_id === 'teacher7'));
 });
 
-test('log pagination is stable for tied seconds and filters do not query the public content DB', async t => {
+test('log pagination is stable for tied seconds; authentication filtering does not query the content DB', async t => {
   const f = await fixture(t);
-  f.env.DB = { prepare() { throw new Error('Log endpoint accessed content DB'); }, sqlite: f.env.DB.sqlite };
   for (let i = 0; i < 55; i++) {
     f.env.ADMIN_DB.sqlite.prepare(`INSERT INTO admin_audit_events VALUES (?,?,?,?,?,?,?)`)
       .run(crypto.randomUUID(), i % 2 ? 'hide' : 'login', 'teacher7', i % 2 ? 'post' : 'admin',
@@ -170,8 +169,11 @@ test('log pagination is stable for tied seconds and filters do not query the pub
   assert.deepEqual(seen, f.env.ADMIN_DB.sqlite.prepare('SELECT id FROM admin_audit_events ORDER BY created_at DESC,id DESC').all().map(row => row.id));
   const content = await f.call('logs?category=content&limit=999').then(r => r.json());
   assert.ok(content.logs.every(row => row.eventType === 'hide'));
+  const contentDb = f.env.DB;
+  f.env.DB = { prepare() { throw new Error('Authentication logs accessed content DB'); }, sqlite: contentDb.sqlite };
   const auth = await f.call('logs?category=auth').then(r => r.json());
   assert.ok(auth.logs.every(row => row.eventType === 'login'));
+  f.env.DB = contentDb;
   assert.equal((await f.call('logs?limit=999').then(r => r.json())).logs.length, 50);
   for (const query of ['limit=0', 'limit=-1', 'limit=1.5', 'category=bad', 'cursor=bad']) {
     assert.equal((await f.call('logs?' + query)).status, 400);

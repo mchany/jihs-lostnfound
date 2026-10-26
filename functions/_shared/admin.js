@@ -402,7 +402,7 @@ export async function handleAdminRequest(request, env) {
     const session = await requireAdmin(request, env, nowMs);
     if (path === '/api/admin/logs') {
       const { listAdminLogs } = await import('./admin-audit.js');
-      return await listAdminLogs(request, session);
+      return await listAdminLogs(request, session, env.DB);
     }
     if (path === '/api/admin/logout') {
       const { logoutAdmin } = await import('./admin-audit.js');

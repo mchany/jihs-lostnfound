@@ -64,7 +64,8 @@ function sessionEnded(message = '세션이 만료됐어요. 다시 로그인해 
   $('postList').replaceChildren(); $('detailContent').replaceChildren();
   authController?.abort(); registrationToken = ''; registrationExpiresAt = 0;
   clearAuthInputs(); $('forceText').value = ''; state.adminId = ''; $('currentAdminId').textContent = '';
-  for (const id of ['detailDialog', 'forceDialog']) if ($(id).open) $(id).close();
+  state.blockTarget = null;
+  for (const id of ['detailDialog', 'forceDialog', 'blockDialog']) if ($(id).open) $(id).close();
   $('workspace').hidden = true; $('loginPanel').hidden = false;
   authBusy(false); renderAuth('login');
   renderAdminView('posts');
@@ -166,8 +167,32 @@ function operationButton(label, className, handler) {
 function mutationBusy(busy) {
   state.mutation = busy;
   $('logoutButton').disabled = busy || state.loggingOut;
-  document.querySelectorAll('button[data-operation]').forEach(button => { button.disabled = busy; });
+  document.querySelectorAll('button[data-operation]').forEach(button => { button.disabled = busy || button.dataset.unavailable === 'true'; });
   for (const control of deletionControls) if (control.button.isConnected) updateDeletion(control);
+}
+function authorLine(target, prefix = '') {
+  const line = element('div', 'meta author-line');
+  line.append(element('span', '', `${prefix}${target.nickname || '정보 없음'}`));
+  const block = operationButton('차단', 'danger', () => {
+    if (block.disabled || state.mutation || !target.canBlock) return;
+    openBlock(target);
+  });
+  block.dataset.unavailable = String(!target.canBlock);
+  block.disabled = state.mutation || !target.canBlock;
+  block.setAttribute('aria-label', `${target.nickname || '작성자'} 차단`);
+  if (!target.canBlock) block.title = '이전 글에는 작성자 식별 정보가 없어 차단할 수 없어요.';
+  line.append(block);
+  if (!target.canBlock) line.append(element('span', '', '이전 글 · 식별 정보 없음'));
+  else if (target.authorBlocked) line.append(element('span', 'badge hidden-badge',
+    target.blockExpiresAt ? `${formatDate(target.blockExpiresAt)}까지 차단` : '영구 차단 중'));
+  return line;
+}
+function openBlock(target) {
+  if (state.mutation || !target.canBlock) return;
+  state.blockTarget = target;
+  $('blockDescription').textContent = `“${target.nickname || '작성자'}”의 사이트 접속을 차단해요.`;
+  $('blockDuration').value = '1d';
+  $('blockDialog').showModal(); $('blockDuration').focus();
 }
 function controls(target) {
   const wrapper = element('div');
@@ -214,7 +239,7 @@ function renderPost(post) {
   badges.append(element('span', 'badge', post.type === 'found' ? '습득' : '분실'));
   if (post.hidden) badges.append(element('span', 'badge hidden-badge', '숨김'));
   content.append(badges, element('h3', '', post.item), element('p', 'meta', `장소: ${post.location || '정보 없음'}`),
-    element('p', 'meta', `작성자: ${post.nickname || '정보 없음'}`),
+    authorLine({ ...post, type: 'post' }, '작성자: '),
     element('p', 'meta', `${formatDate(post.createdAt)} / 댓글 ${Number(post.commentCount) || 0}개`));
   summary.append(photo, content); card.append(summary, controls({ ...post, type: 'post', label: post.item }));
   $('postList').append(card);
@@ -261,7 +286,7 @@ function renderReport(report) {
   badges.append(element('span', 'badge', report.type === 'post' ? '게시물' : '댓글'), element('span', 'badge report-badge', `신고 ${Number(report.reportCount)}회`));
   if (report.hidden) badges.append(element('span', 'badge hidden-badge', report.reportHidden ? '신고로 자동 숨김' : '관리자 숨김'));
   else badges.append(element('span', 'badge', '공개 중'));
-  card.append(badges, element('h3', '', report.title), element('p', 'meta', `${report.nickname} / ${formatDate(report.createdAt)}`),
+  card.append(badges, element('h3', '', report.title), authorLine(report), element('p', 'meta', formatDate(report.createdAt)),
     element('p', 'detail-text', report.content), element('p', 'detail-text', report.detailedDescription || ''));
   if (report.type === 'comment' && report.parentHidden) card.append(element('p', 'hint', '원 게시물도 숨겨져 있어요. 댓글 복구 후에도 원 게시물이 복구되어야 공개돼요.'));
   const actions = element('div', 'actions');
@@ -341,7 +366,7 @@ async function openDetail(id) {
     if (state.detailId !== id || !$('detailDialog').open) return;
     $('detailTitle').textContent = post.item || '게시물 상세';
     const content = $('detailContent'); content.replaceChildren();
-    content.append(element('p', 'meta', `장소: ${post.location || '정보 없음'}`), element('p', 'meta', `작성자: ${post.nickname || '정보 없음'} / ${formatDate(post.createdAt)}`));
+    content.append(element('p', 'meta', `장소: ${post.location || '정보 없음'}`), authorLine({ ...post, type: 'post' }, '작성자: '), element('p', 'meta', formatDate(post.createdAt)));
     if (post.hidden) content.append(element('span', 'badge hidden-badge', '숨김'));
     const photo = element('div', 'photo-box detail-photo'); content.append(photo);
     content.append(element('p', 'detail-text', post.simpleDescription || ''), element('p', 'detail-text', post.detailedDescription || ''));
@@ -351,7 +376,7 @@ async function openDetail(id) {
     if (!comments.length) content.append(element('p', 'hint', '등록된 댓글이 없어요.'));
     for (const comment of comments) {
       const article = element('article', 'comment');
-      article.append(element('p', 'meta', `${comment.nickname || '정보 없음'} / ${formatDate(comment.createdAt)}`));
+      article.append(authorLine({ ...comment, type: 'comment' }), element('p', 'meta', formatDate(comment.createdAt)));
       if (comment.hidden) article.append(element('span', 'badge hidden-badge', '숨김'));
       article.append(element('p', '', comment.content || ''), controls({ ...comment, type: 'comment', label: `${post.item}의 댓글 (${comment.nickname})` }));
       content.append(article);
@@ -366,19 +391,23 @@ function openForce(target) {
   $('forceDescription').textContent = `“${target.label}”을 7일 대기 없이 영구 삭제해요.`;
   $('forceDialog').showModal(); $('forceText').focus();
 }
-async function perform(target, action) {
+async function perform(target, action, duration) {
   if (state.mutation) return;
   mutationBusy(true); notice('actionNotice');
   const path = `/api/admin/${target.type === 'post' ? 'posts' : 'comments'}/${encodeURIComponent(target.id)}`;
   const detailId = state.detailId;
   try {
-    await apiJson(action === 'delete' ? path : action === 'force' ? `${path}?force=1` : `${path}/${action}`, { method: ['delete', 'force'].includes(action) ? 'DELETE' : 'POST' });
+    const result = await apiJson(action === 'delete' ? path : action === 'force' ? `${path}?force=1` : `${path}/${action}`, {
+      method: ['delete', 'force'].includes(action) ? 'DELETE' : 'POST',
+      ...(action === 'block' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ duration }) } : {})
+    });
+    if (action === 'block' && result.blocksCurrentNetwork) { window.location.reload(); return; }
     if (target.type === 'post' && ['delete', 'force'].includes(action) && detailId === target.id) $('detailDialog').close();
     await loadList();
     if (storedSession() && state.view === 'logs') await loadLogs();
     if (storedSession() && state.view === 'reports') await loadReports();
     if (storedSession() && $('detailDialog').open && detailId) await openDetail(detailId);
-    if (storedSession()) notice('actionNotice', ['delete', 'force'].includes(action) ? '삭제했어요.' : action === 'hide' ? '숨겼어요.' : action === 'dismiss-reports' ? '신고를 반려했어요.' : '복구했어요.', 'success');
+    if (storedSession()) notice('actionNotice', action === 'block' ? '선택한 기간으로 이용자를 차단했어요.' : ['delete', 'force'].includes(action) ? '삭제했어요.' : action === 'hide' ? '숨겼어요.' : action === 'dismiss-reports' ? '신고를 반려했어요.' : '복구했어요.', 'success');
   } catch (error) { showError(error); }
   finally { mutationBusy(false); }
 }
@@ -486,6 +515,13 @@ document.querySelectorAll('[data-status]').forEach(button => button.addEventList
 $('loadMore').addEventListener('click', () => { void loadList(true); });
 $('closeDetail').addEventListener('click', () => $('detailDialog').close());
 $('detailDialog').addEventListener('close', () => { state.detailId = null; detailController?.abort(); revoke(detailUrls); $('detailContent').replaceChildren(); });
+$('cancelBlock').addEventListener('click', () => $('blockDialog').close());
+$('blockDialog').addEventListener('close', () => { state.blockTarget = null; $('blockDuration').value = '1d'; });
+$('confirmBlock').addEventListener('click', () => {
+  if (state.mutation || !state.blockTarget || !['1d', '7d', 'permanent'].includes($('blockDuration').value)) return;
+  const target = state.blockTarget, duration = $('blockDuration').value;
+  state.blockTarget = null; $('blockDialog').close(); void perform(target, 'block', duration);
+});
 $('cancelForce').addEventListener('click', () => $('forceDialog').close());
 $('forceDialog').addEventListener('close', () => { state.forceTarget = null; $('forceText').value = ''; $('confirmForce').disabled = true; });
 $('forceText').addEventListener('input', () => { $('confirmForce').disabled = $('forceText').value !== '삭제' || !state.forceTarget || state.mutation; });

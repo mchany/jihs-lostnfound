@@ -5,6 +5,7 @@ import { ensureResolvedCleanupSchema } from '../_shared/resolved-cleanup.js';
 import { submitReport } from '../_shared/reports.js';
 import { checkContentPassword, PasswordAttemptError, passwordStorageError } from '../../server/password-attempts.js';
 import { d1PasswordAttemptStore } from '../_shared/password-attempts.js';
+import { requestAuthorToken } from '../_shared/user-blocks.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = new Map([['image/jpeg', 'jpg'], ['image/png', 'png'], ['image/webp', 'webp'], ['image/gif', 'gif']]);
@@ -233,18 +234,19 @@ async function handle(request, env) {
 
   if (pathname === '/api/posts' && method === 'POST') {
     const input = createInput;
+    const authorToken = await requestAuthorToken(request, env);
     const passwordFields = await hashPassword(input.password, env.PASSWORD_PEPPER);
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const photo = await storePhoto(env.IMAGES, input.photoData);
     try {
       await env.DB.prepare(`
-        INSERT INTO posts (id, type, item, location, storage, found_date, found_time, lost_date, lost_time, simple_description, detailed_description, nickname, photo, password_salt, password_hash, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO posts (id, type, item, location, storage, found_date, found_time, lost_date, lost_time, simple_description, detailed_description, nickname, photo, password_salt, password_hash, created_at, updated_at, author_token)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(id, input.type, input.item, input.location, input.storage,
         input.type === 'found' ? input.eventDate : '', input.type === 'found' ? input.eventTime : '',
         input.type === 'lost' ? input.eventDate : '', input.type === 'lost' ? input.eventTime : '',
-        input.simpleDescription, input.detailedDescription, input.nickname, photo, passwordFields.passwordSalt, passwordFields.passwordHash, now, now).run();
+        input.simpleDescription, input.detailedDescription, input.nickname, photo, passwordFields.passwordSalt, passwordFields.passwordHash, now, now, authorToken).run();
     } catch (error) {
       await deletePhoto(env.IMAGES, photo);
       throw error;
@@ -293,10 +295,11 @@ async function handle(request, env) {
     if (!await verifyTurnstile(request, body.turnstileToken, env.TURNSTILE_SECRET_KEY, 'comment_create')) {
       return json({ error: '자동 등록 확인에 실패했어요. 다시 인증해 주세요.' }, 403);
     }
+    const authorToken = await requestAuthorToken(request, env);
     const passwordFields = await hashPassword(input.password, env.PASSWORD_PEPPER);
     const created = { id: crypto.randomUUID(), ...input, ...passwordFields, createdAt: new Date().toISOString() };
-    await env.DB.prepare('INSERT INTO post_comments (id, post_id, nickname, content, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(created.id, id, created.nickname, created.content, passwordFields.passwordSalt, passwordFields.passwordHash, created.createdAt).run();
+    await env.DB.prepare('INSERT INTO post_comments (id, post_id, nickname, content, password_salt, password_hash, created_at, author_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(created.id, id, created.nickname, created.content, passwordFields.passwordSalt, passwordFields.passwordHash, created.createdAt, authorToken).run();
     const result = await env.DB.prepare('SELECT id, nickname, content, created_at FROM post_comments WHERE post_id = ? AND hidden = 0 ORDER BY created_at ASC').bind(id).all();
     const comments = (result.results || []).map(item => ({ id: item.id, nickname: item.nickname, content: item.content, createdAt: item.created_at }));
     return json({ comments }, 201);
