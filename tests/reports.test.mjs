@@ -9,7 +9,10 @@ import { onRequest as reportsRoute } from '../functions/api/admin/reports/index.
 import { handleModerationRequest } from '../functions/_shared/admin-moderation.js';
 import { getAdminConfig, issueAdminSession, handleAdminRequest } from '../functions/_shared/admin.js';
 import { formatAdminLog } from '../public/js/admin-log-format.js';
-import { passwordAttemptKeys } from '../server/password-attempts.js';
+import { reportCookieKeys, REPORT_PREFIX, REPORT_WINDOW, memoryReportLimiter } from '../server/report-limits.js';
+import { passwordCookie } from './password-identity-fixture.mjs';
+import { handleAnonymousIdentity } from '../server/anonymous-identity.js';
+import { parseSetCookie } from 'cookie';
 
 Object.defineProperty(webcrypto.subtle, 'timingSafeEqual', {
   configurable: true, value: (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b))
@@ -28,7 +31,7 @@ async function fixture(t) {
     IMAGES: { async delete(key) { deletedImages.push(key); } } };
   t.after(() => { env.DB.sqlite.close(); env.ADMIN_DB.sqlite.close(); });
   const session = await issueAdminSession(getAdminConfig(env), NOW);
-  const clients = Array.from({ length: 30 }, () => crypto.randomUUID());
+  const cookies = await Promise.all(Array.from({ length: 30 }, () => passwordCookie(ORIGIN, env)));
   function seed() {
     const postId = crypto.randomUUID(), commentId = crypto.randomUUID();
     const timestamp = new Date(NOW).toISOString();
@@ -41,18 +44,18 @@ async function fixture(t) {
     return { postId, commentId };
   }
   const pub = (path, method = 'GET', headers = {}, body) => publicRoute({ env,
-    request: new Request(ORIGIN + path, { method, headers: { Origin: ORIGIN, 'CF-Connecting-IP': '192.0.2.8', ...headers },
+    request: new Request(ORIGIN + path, { method, headers: { Origin: ORIGIN, 'CF-Connecting-IP': '192.0.2.8', Cookie: cookies[0], ...headers },
       ...(body ? { body: JSON.stringify(body) } : {}) }) });
   const report = (postId, commentId = null, client = 0, headers = {}) => pub(`/api/posts/${postId}${commentId ? `/comments/${commentId}` : ''}/report`,
-    'POST', { 'CF-Connecting-IP': `192.0.2.${client + 8}`, 'X-Report-Client': clients[client], ...headers });
+    'POST', { Cookie: cookies[client], 'X-Report-Client': crypto.randomUUID(), ...headers });
   const adminRequest = (path, method = 'GET', headers = {}) => new Request(ORIGIN + '/api/admin/' + path,
     { method, headers: { Authorization: `Bearer ${session.token}`, Origin: ORIGIN, ...headers } });
   const admin = (path, method = 'GET', headers) => handleModerationRequest(adminRequest(path, method, headers), env);
   const getRow = (id, comment = false) => env.DB.sqlite.prepare(`SELECT * FROM ${comment ? 'post_comments' : 'posts'} WHERE id = ?`).get(id);
-  return { env, seed, pub, report, admin, adminRequest, getRow, clients, deletedImages };
+  return { env, seed, pub, report, admin, adminRequest, getRow, cookies, deletedImages };
 }
 
-test('three distinct network HMACs hide a post atomically; duplicate reports never increment it', async t => {
+test('three distinct signed cookies on one IP hide a post atomically; duplicate reports never increment it', async t => {
   const f = await fixture(t), { postId } = f.seed();
   const first = await f.report(postId);
   assert.equal(first.status, 201);
@@ -70,7 +73,7 @@ test('three distinct network HMACs hide a post atomically; duplicate reports nev
   assert.equal((await f.pub(`/api/posts/${postId}`)).status, 404);
   assert.deepEqual((await (await f.pub('/api/posts')).json()).posts, []);
   const stored = JSON.stringify(f.env.DB.sqlite.prepare('SELECT * FROM content_reports').all());
-  for (const secret of ['192.0.2.8', ...f.clients, f.env.PASSWORD_PEPPER]) assert.ok(!stored.includes(secret));
+  for (const secret of ['192.0.2.8', ...f.cookies, f.env.PASSWORD_PEPPER]) assert.ok(!stored.includes(secret));
 });
 
 test('comment reports hide only the comment and remove it from detail and list counts', async t => {
@@ -86,13 +89,12 @@ test('comment reports hide only the comment and remove it from detail and list c
   assert.equal((await f.pub(`/api/posts/${postId}/comments/${commentId}`, 'DELETE', {}, { nickname: '[TEST] 댓글', password: 'test-password' })).status, 404);
 });
 
-test('report mutations enforce origin, methods, trusted IP and independent per-network limits', async t => {
+test('report mutations enforce origin, methods, signed cookies and independent per-browser limits', async t => {
   t.mock.method(console, 'error', () => {});
   const f = await fixture(t), { postId } = f.seed();
   assert.equal((await f.report(postId, null, 0, { Origin: 'https://evil.invalid' })).status, 403);
   assert.equal((await f.report(postId, null, 0, { Origin: '' })).status, 403);
   assert.equal((await f.report(postId, null, 0, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
-  assert.equal((await f.report(postId, null, 0, { 'CF-Connecting-IP': '' })).status, 503);
   assert.equal((await f.pub(`/api/posts/${postId}/report`)).status, 405);
   assert.equal(f.getRow(postId).report_count, 0);
   for (let i = 0; i < 20; i++) await f.report(crypto.randomUUID());
@@ -102,16 +104,16 @@ test('report mutations enforce origin, methods, trusted IP and independent per-n
   assert.equal(f.getRow(postId).report_count, 2);
 });
 
-test('password pair HMAC deduplicates across changed client IDs, cookies, case and rate windows without touching password counters', async t => {
+test('cookie identity deduplicates across changed client IDs, IPs, case and rate windows without touching password counters', async t => {
   const f = await fixture(t), { postId, commentId } = f.seed();
   assert.equal((await f.report(postId)).status, 201);
-  const expected = await passwordAttemptKeys(f.env.PASSWORD_PEPPER, '192.0.2.8', 'post', postId);
-  assert.equal(f.env.DB.sqlite.prepare('SELECT reporter_hash FROM content_reports').get().reporter_hash, expected.pair);
+  const expected = await reportCookieKeys(f.cookies[0].split('=')[1].split('.')[1], 'post', postId);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT reporter_hash FROM content_reports').get().reporter_hash, expected.reporter);
   for (let i = 0; i < 25; i++) {
     const response = await f.report(postId.toUpperCase(), null, 0, {
-      'X-Report-Client': crypto.randomUUID(), Cookie: 'identity=' + i, 'X-Forwarded-For': `192.0.2.${i + 50}` });
+      'X-Report-Client': crypto.randomUUID(), Cookie: f.cookies[0] + '; identity=' + i, 'CF-Connecting-IP': `192.0.2.${i + 50}`, 'X-Forwarded-For': `192.0.2.${i + 50}` });
     assert.equal(response.status, 409);
-    assert.deepEqual(await response.json(), { error: '이미 신고한 게시글입니다.' });
+    assert.equal((await response.json()).error, '이미 신고한 게시글입니다.');
   }
   t.mock.method(Date, 'now', () => NOW + 2 * 3600000);
   assert.equal((await f.report(postId, null, 0, { 'X-Report-Client': '' })).status, 409);
@@ -119,19 +121,20 @@ test('password pair HMAC deduplicates across changed client IDs, cookies, case a
   assert.equal((await f.report(postId, commentId)).status, 201);
   const other = f.seed();
   assert.equal((await f.pub(`/api/posts/${other.postId}/report`, 'POST')).status, 201);
-  assert.equal(f.env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM rate_limits WHERE key LIKE 'public-password:v1:%'").get().n, 0);
+  assert.equal(f.env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM rate_limits WHERE key LIKE 'public-password:%'").get().n, 0);
 });
 
-test('concurrent requests with different browser identities commit exactly one report per trusted network HMAC', async t => {
+test('concurrent requests for the same signed cookie commit exactly one report and reserve one quota slot', async t => {
   const f = await fixture(t), { postId, commentId } = f.seed();
   for (const comment of [null, commentId]) {
-    const responses = await Promise.all(Array.from({ length: 10 }, (_, i) => f.report(postId, comment, 0, { 'X-Report-Client': f.clients[i] })));
+    const responses = await Promise.all(Array.from({ length: 40 }, (_, i) => f.report(postId, comment, 0, { 'X-Report-Client': crypto.randomUUID() })));
     assert.equal(responses.filter(response => response.status === 201).length, 1);
     const duplicates = responses.filter(response => response.status === 409);
-    assert.equal(duplicates.length, 9);
+    assert.equal(duplicates.length, 39);
     for (const response of duplicates) assert.equal((await response.json()).error, '이미 신고한 게시글입니다.');
   }
   assert.equal(f.getRow(postId).report_count, 1); assert.equal(f.getRow(commentId, true).report_count, 1);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT count FROM rate_limits').get().count, 2);
 });
 
 test('duplicate message takes precedence for hidden or reviewed targets and is independent of password rate-limit rows', async t => {
@@ -146,6 +149,117 @@ test('duplicate message takes precedence for hidden or reviewed targets and is i
   f.env.DB.sqlite.exec('DELETE FROM rate_limits');
   assert.equal((await f.report(postId)).status, 409);
   assert.equal(f.getRow(postId).report_count, 0);
+});
+
+test('missing, forged, duplicate, foreign and expired cookies cannot write reports or quotas and never receive a cookie fallback', async t => {
+  const f = await fixture(t), { postId, commentId } = f.seed();
+  const foreign = await passwordCookie('https://foreign.invalid', {});
+  for (const Cookie of ['', f.cookies[0].slice(0, -2) + '!!', `${f.cookies[0]}; ${f.cookies[1]}`, foreign, 'anonymousId=untrusted']) {
+    for (const comment of [null, commentId]) {
+      const response = await f.report(postId, comment, 0, { Cookie });
+      assert.equal(response.status, 428); assert.equal((await response.json()).code, 'ANONYMOUS_ID_REQUIRED');
+      assert.equal(response.headers.get('Set-Cookie'), null);
+    }
+  }
+  assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM rate_limits').get().n, 0);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM content_reports').get().n, 0);
+  const secret = f.env.ANONYMOUS_ID_SECRET;
+  f.env.ANONYMOUS_ID_SECRET = '';
+  t.mock.method(console, 'error', () => {});
+  const unavailable = await f.report(postId); assert.equal(unavailable.status, 503);
+  assert.equal((await unavailable.json()).code, 'REPORT_UNAVAILABLE');
+  f.env.ANONYMOUS_ID_SECRET = secret;
+  t.mock.method(Date, 'now', () => NOW + 180 * 86400000);
+  assert.equal((await f.report(postId)).status, 428);
+  assert.equal(f.getRow(postId).report_count, 0);
+});
+
+test('reporting has no dependency on IP headers or password pepper and renewal keeps the same report identity', async t => {
+  const f = await fixture(t), { postId } = f.seed();
+  t.mock.method(Date, 'now', () => NOW + 151 * 86400000);
+  f.env.PASSWORD_PEPPER = '';
+  assert.equal((await f.report(postId, null, 0, { 'CF-Connecting-IP': '' })).status, 201);
+  const response = await handleAnonymousIdentity(new Request(ORIGIN + '/api/identity', {
+    method: 'POST', headers: { Origin: ORIGIN, Cookie: f.cookies[0] }
+  }), f.env);
+  const renewed = parseSetCookie(response.headers.get('Set-Cookie'));
+  assert.equal(renewed.value.split('.')[1], f.cookies[0].split('=')[1].split('.')[1]);
+  const duplicate = await f.report(postId, null, 0, { Cookie: `${renewed.name}=${renewed.value}`, 'CF-Connecting-IP': '192.0.2.99' });
+  assert.equal(duplicate.status, 409); assert.equal((await duplicate.json()).error, '이미 신고한 게시글입니다.');
+  assert.equal(f.getRow(postId).report_count, 1);
+});
+
+test('parallel different-target reports share exactly twenty slots per cookie, expire on time, and leave other browsers independent', async t => {
+  const f = await fixture(t), posts = Array.from({ length: 40 }, () => f.seed());
+  const responses = await Promise.all(posts.map(({ postId }) => f.report(postId)));
+  assert.equal(responses.filter(r => r.status === 201).length, 20);
+  const blocked = responses.filter(r => r.status === 429); assert.equal(blocked.length, 20);
+  for (const response of blocked) { assert.equal(response.headers.get('Retry-After'), '3600'); assert.equal((await response.json()).code, 'REPORT_RATE_LIMITED'); }
+  assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM content_reports').get().n, 20);
+  const quota = f.env.DB.sqlite.prepare('SELECT count, reset_at FROM rate_limits').get(); assert.equal(quota.count, 21);
+  const untouched = posts.find(post => f.getRow(post.postId).report_count === 0).postId;
+  const reported = posts.find(post => f.getRow(post.postId).report_count === 1).postId;
+  assert.equal((await f.report(reported)).status, 409);
+  assert.equal((await f.report(untouched, null, 1)).status, 201);
+  t.mock.method(Date, 'now', () => NOW + 30000);
+  const retry = await f.report(untouched, null, 0, { 'CF-Connecting-IP': '192.0.2.100' });
+  assert.equal(retry.status, 429); assert.equal(retry.headers.get('Retry-After'), '3570');
+  assert.equal(f.env.DB.sqlite.prepare('SELECT reset_at FROM rate_limits WHERE count = 21').get().reset_at, quota.reset_at);
+  t.mock.method(Date, 'now', () => NOW + REPORT_WINDOW);
+  assert.equal((await f.report(untouched)).status, 201); assert.equal((await f.report(reported)).status, 409);
+});
+
+test('report transaction rolls back quota, ledger and hidden state when report insertion or its trigger fails', async t => {
+  const f = await fixture(t), { postId } = f.seed(); t.mock.method(console, 'error', () => {});
+  for (const sql of ["CREATE TRIGGER report_failure BEFORE INSERT ON content_reports BEGIN SELECT RAISE(ABORT, 'private error'); END",
+    "CREATE TRIGGER report_failure BEFORE UPDATE OF report_count ON posts BEGIN SELECT RAISE(ABORT, 'private error'); END"]) {
+    f.env.DB.sqlite.exec(sql);
+    const response = await f.report(postId); assert.equal(response.status, 503);
+    const body = await response.json(); assert.equal(body.code, 'REPORT_UNAVAILABLE'); assert.ok(!JSON.stringify(body).includes('private error'));
+    assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM rate_limits').get().n, 0);
+    assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM content_reports').get().n, 0);
+    assert.equal(f.getRow(postId).report_count, 0); assert.equal(f.getRow(postId).hidden, 0);
+    f.env.DB.sqlite.exec('DROP TRIGGER report_failure');
+  }
+});
+
+test('legacy HMAC reports and counts survive; legacy IP quotas are ignored and only expired report quotas are cleaned', async t => {
+  const f = await fixture(t), { postId } = f.seed();
+  const legacyId = crypto.randomUUID();
+  f.env.DB.sqlite.prepare('INSERT INTO content_reports (id, post_id, reporter_hash, created_at) VALUES (?, ?, ?, ?)')
+    .run(legacyId, postId, 'public-password:v1:pair:' + 'a'.repeat(64), new Date(NOW).toISOString());
+  const insert = f.env.DB.sqlite.prepare('INSERT INTO rate_limits VALUES (?, ?, ?)');
+  insert.run('report:' + 'a'.repeat(64), 999, NOW + 3600000);
+  insert.run('report:' + 'b'.repeat(64), 999, NOW - 1);
+  for (const key of ['public-password:cookie:v1:keep', 'admin:keep', 'report:keep']) insert.run(key, 8, NOW - 1);
+  assert.equal((await f.report(postId)).status, 201); assert.equal(f.getRow(postId).report_count, 2);
+  assert.ok(f.env.DB.sqlite.prepare('SELECT id FROM content_reports WHERE id = ?').get(legacyId));
+  assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM rate_limits WHERE key = ?').get('report:' + 'b'.repeat(64)).n, 0);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT count FROM rate_limits WHERE key = ?').get('report:' + 'a'.repeat(64)).count, 999);
+  for (const key of ['public-password:cookie:v1:keep', 'admin:keep', 'report:keep']) assert.equal(f.env.DB.sqlite.prepare('SELECT count FROM rate_limits WHERE key = ?').get(key).count, 8);
+  assert.equal((await f.report(postId, null, 1)).status, 201); assert.equal(f.getRow(postId).hidden, 1);
+});
+
+test('report quota cleanup is bounded and cookie digests separate targets while sharing one browser quota', async t => {
+  const f = await fixture(t), { postId, commentId } = f.seed();
+  const insert = f.env.DB.sqlite.prepare('INSERT INTO rate_limits VALUES (?, ?, ?)');
+  for (let i = 0; i < 110; i++) insert.run(REPORT_PREFIX + 'expired:' + i, 1, NOW - 1);
+  assert.equal((await f.report(postId)).status, 201);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM rate_limits WHERE key LIKE ?').get(REPORT_PREFIX + 'expired:%').n, 10);
+  const identity = f.cookies[0].split('=')[1].split('.')[1];
+  const post = await reportCookieKeys(identity, 'post', postId), comment = await reportCookieKeys(identity, 'comment', commentId);
+  assert.equal(post.rate, comment.rate); assert.notEqual(post.reporter, comment.reporter);
+  const stored = JSON.stringify(f.env.DB.sqlite.prepare('SELECT * FROM rate_limits').all()) + JSON.stringify(f.env.DB.sqlite.prepare('SELECT * FROM content_reports').all());
+  assert.ok(!stored.includes(identity) && !stored.includes(f.cookies[0]));
+});
+
+test('local cookie quota uses fixed windows and keeps other cookie quotas independent', () => {
+  const limiter = memoryReportLimiter();
+  for (let i = 0; i < 20; i++) limiter.reserve('a', NOW);
+  assert.throws(() => limiter.reserve('a', NOW), error => error.status === 429 && error.retryAfter === 3600);
+  assert.throws(() => limiter.reserve('a', NOW + 30000), error => error.retryAfter === 3570);
+  assert.doesNotThrow(() => limiter.reserve('b', NOW));
+  assert.doesNotThrow(() => limiter.reserve('a', NOW + REPORT_WINDOW));
 });
 
 test('review queue authenticates, filters, paginates tied dates and never exposes credentials or reporter hashes', async t => {
@@ -232,7 +346,7 @@ test('permanent removal cascades report history and comments before deleting the
 
 test('additive migration preserves every existing content/credential/visibility field and initializes counts to zero', t => {
   const db = memoryD1(false, false); t.after(() => db.sqlite.close());
-  const legacy = readFileSync(new URL('../cloudflare/schema.sql', import.meta.url), 'utf8').split('CREATE TABLE content_reports')[0]
+  const legacy = readFileSync(new URL('./fixtures/content-before-user-blocks.sql', import.meta.url), 'utf8').split('CREATE TABLE content_reports')[0]
     .replace(/,\r?\n  report_count[^\r\n]+\r?\n  report_hidden[^\r\n]+/g, '');
   db.sqlite.exec(legacy);
   db.sqlite.exec(`INSERT INTO posts (id,type,item,location,simple_description,nickname,password_salt,password_hash,created_at,updated_at,hidden,hidden_at)

@@ -3,8 +3,10 @@ import { validateComment, validateCommentCredentials, validatePost } from '../..
 import { hashPassword, verifyPassword } from '../_shared/security.js';
 import { ensureResolvedCleanupSchema } from '../_shared/resolved-cleanup.js';
 import { submitReport } from '../_shared/reports.js';
-import { checkContentPassword, PasswordAttemptError, passwordStorageError } from '../../server/password-attempts.js';
+import { checkContentPassword, requirePasswordIdentity, PasswordAttemptError, passwordStorageError } from '../../server/password-attempts.js';
 import { d1PasswordAttemptStore } from '../_shared/password-attempts.js';
+import { ReportError } from '../../server/report-limits.js';
+import { requireAuthorToken, AuthorIdentityError } from '../_shared/user-blocks.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = new Map([['image/jpeg', 'jpg'], ['image/png', 'png'], ['image/webp', 'webp'], ['image/gif', 'gif']]);
@@ -14,7 +16,7 @@ function json(data, status = 200, headers = {}) {
 }
 
 function errorResponse(error) {
-  if (error instanceof PasswordAttemptError) return json({ error: error.message, code: error.code,
+  if (error instanceof PasswordAttemptError || error instanceof ReportError || error instanceof AuthorIdentityError) return json({ error: error.message, code: error.code,
     ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}) }, error.status,
     error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {});
   const status = Number(error.status) || 500;
@@ -22,10 +24,11 @@ function errorResponse(error) {
 }
 
 async function checkPassword(request, env, body, record, type = 'post', id = record.id, nickname = null) {
+  if (typeof env.PASSWORD_PEPPER !== 'string' || env.PASSWORD_PEPPER.length < 32) throw passwordStorageError();
+  const identityId = await requirePasswordIdentity(request, env);
   let store;
   try { store = d1PasswordAttemptStore(env.DB); } catch { throw passwordStorageError(); }
-  return checkContentPassword({ store, secret: env.PASSWORD_PEPPER,
-    address: request.headers.get('CF-Connecting-IP') || 'unknown', type, id,
+  return checkContentPassword({ store, identityId, type, id,
     challengeToken: body.passwordTurnstileToken,
     verifyChallenge: token => verifyTurnstile(request, token, env.TURNSTILE_SECRET_KEY, 'password_check'),
     verify: async () => {
@@ -207,6 +210,9 @@ async function storePhoto(bucket, dataUrl) {
 async function handle(request, env) {
   const { pathname } = new URL(request.url);
   const method = request.method;
+  // Validate identity before consuming the single-use creation Turnstile token.
+  const authorToken = method === 'POST' && (pathname === '/api/posts'
+    || /^\/api\/posts\/[0-9a-f-]+\/comments$/i.test(pathname)) ? await requireAuthorToken(request, env) : null;
 
   if (pathname === '/api/config' && method === 'GET') {
     return json({
@@ -239,12 +245,12 @@ async function handle(request, env) {
     const photo = await storePhoto(env.IMAGES, input.photoData);
     try {
       await env.DB.prepare(`
-        INSERT INTO posts (id, type, item, location, storage, found_date, found_time, lost_date, lost_time, simple_description, detailed_description, nickname, photo, password_salt, password_hash, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO posts (id, type, item, location, storage, found_date, found_time, lost_date, lost_time, simple_description, detailed_description, nickname, photo, password_salt, password_hash, created_at, updated_at, author_token)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(id, input.type, input.item, input.location, input.storage,
         input.type === 'found' ? input.eventDate : '', input.type === 'found' ? input.eventTime : '',
         input.type === 'lost' ? input.eventDate : '', input.type === 'lost' ? input.eventTime : '',
-        input.simpleDescription, input.detailedDescription, input.nickname, photo, passwordFields.passwordSalt, passwordFields.passwordHash, now, now).run();
+        input.simpleDescription, input.detailedDescription, input.nickname, photo, passwordFields.passwordSalt, passwordFields.passwordHash, now, now, authorToken).run();
     } catch (error) {
       await deletePhoto(env.IMAGES, photo);
       throw error;
@@ -295,8 +301,8 @@ async function handle(request, env) {
     }
     const passwordFields = await hashPassword(input.password, env.PASSWORD_PEPPER);
     const created = { id: crypto.randomUUID(), ...input, ...passwordFields, createdAt: new Date().toISOString() };
-    await env.DB.prepare('INSERT INTO post_comments (id, post_id, nickname, content, password_salt, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(created.id, id, created.nickname, created.content, passwordFields.passwordSalt, passwordFields.passwordHash, created.createdAt).run();
+    await env.DB.prepare('INSERT INTO post_comments (id, post_id, nickname, content, password_salt, password_hash, created_at, author_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(created.id, id, created.nickname, created.content, passwordFields.passwordSalt, passwordFields.passwordHash, created.createdAt, authorToken).run();
     const result = await env.DB.prepare('SELECT id, nickname, content, created_at FROM post_comments WHERE post_id = ? AND hidden = 0 ORDER BY created_at ASC').bind(id).all();
     const comments = (result.results || []).map(item => ({ id: item.id, nickname: item.nickname, content: item.content, createdAt: item.created_at }));
     return json({ comments }, 201);

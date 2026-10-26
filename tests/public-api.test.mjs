@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { memoryD1 } from './d1.mjs';
 import { onRequest } from '../functions/api/[[path]].js';
+import { passwordCookie } from './password-identity-fixture.mjs';
 
 test('public list, create, detail and exact TEST-row cleanup keep their response contract', async t => {
   const DB = memoryD1(true, false);
@@ -11,8 +12,9 @@ test('public list, create, detail and exact TEST-row cleanup keep their response
     // Isolated local fixtures: no deployed variables or secrets are read.
     PASSWORD_PEPPER: 'public-api-unit-test-fixture-not-a-real-secret', TURNSTILE_SECRET_KEY: 'test-only' };
   t.mock.method(globalThis, 'fetch', async () => Response.json({ success: true, action: 'post_create', hostname: 'public-test.invalid' }));
+  const cookie = await passwordCookie('https://public-test.invalid', env);
   const request = (path, method = 'GET', body) => onRequest({ env, request: new Request(`https://public-test.invalid${path}`, {
-    method, ...(body ? { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } } : {})
+    method, headers: { Origin: 'https://public-test.invalid', Cookie: cookie, 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {})
   }) });
   const before = DB.sqlite.prepare('SELECT COUNT(*) AS n FROM posts').get().n;
   assert.equal((await request('/api/posts')).status, 200);

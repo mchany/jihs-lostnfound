@@ -10,7 +10,7 @@ import { checkContentPassword, memoryPasswordAttemptStore } from '../server/pass
 
 test('local Node handlers enforce action/host/token verification on all three new surfaces before storage', async () => {
   const source = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
-  const security = source.slice(source.indexOf('function checkPassword'), source.indexOf('function serveStatic'));
+  const security = source.slice(source.indexOf('async function checkPassword'), source.indexOf('function serveStatic'));
   const route = source.slice(source.indexOf('async function route'), source.indexOf('const server = http.createServer'));
   const credentials = await hashPassword('test-password');
   const post = { id: crypto.randomUUID(), ...credentials };
@@ -21,7 +21,8 @@ test('local Node handlers enforce action/host/token verification on all three ne
   const used = new Set();
   const context = { crypto, URL, Buffer, AbortController, setTimeout, clearTimeout, MAX_BODY_BYTES: 8 * 1024 * 1024,
     process: { env: { TURNSTILE_SECRET_KEY: 'test-only' } },
-    checkContentPassword, passwordAttempts: memoryPasswordAttemptStore(), localRateSecret: 'test-local-rate-limit-key-not-a-secret',
+    checkContentPassword, requirePasswordIdentity: async () => crypto.randomBytes(32).toString('base64url'), Request,
+    passwordAttempts: memoryPasswordAttemptStore(),
     validatePost, validateComment, validateCommentCredentials, hashPassword, verifyPassword,
     findPost: async () => post, findComment: async () => comment,
     appendComment: async () => { writes++; return [comment]; },

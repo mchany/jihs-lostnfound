@@ -1,5 +1,6 @@
 import { AdminError, requireAdmin, checkAdminOrigin, adminJson, adminErrorResponse, recordAdminAction, updateAdminActionStatus } from './admin.js';
 import { PHOTO_FILENAME, deletePhoto } from './photos.js';
+import { authorBlockColumns, authorBlockResult, blockAuthor, primaryDatabase } from './user-blocks.js';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -25,7 +26,7 @@ function deletionTime(row) {
 }
 function postResult(row, detail = false) {
   const post = {
-    id: row.id, type: row.type, item: row.item, nickname: row.nickname,
+    id: row.id, type: row.type, item: row.item, nickname: row.nickname, ...authorBlockResult(row),
     location: row.location, storage: row.storage,
     eventDate: row.type === 'found' ? row.found_date : row.lost_date,
     eventTime: row.type === 'found' ? row.found_time : row.lost_time,
@@ -39,7 +40,7 @@ function postResult(row, detail = false) {
   return post;
 }
 function commentResult(row) {
-  return { id: row.id, postId: row.post_id, nickname: row.nickname, content: row.content,
+  return { id: row.id, postId: row.post_id, nickname: row.nickname, content: row.content, ...authorBlockResult(row),
     createdAt: row.created_at, hidden: Boolean(row.hidden), hiddenAt: row.hidden_at, reportCount: row.report_count, reportHidden: Boolean(row.report_hidden),
     deletableAfter: deletionTime(row) };
 }
@@ -81,10 +82,11 @@ async function listPosts(db, url) {
     conditions.push('(p.created_at < ? OR (p.created_at = ? AND p.id < ?))');
     values.push(createdAt, createdAt, id);
   }
-  const result = await db.prepare(`SELECT ${POST_COLUMNS},
+  const now = Date.now();
+  const result = await db.prepare(`SELECT ${POST_COLUMNS}, ${authorBlockColumns('p')},
     (SELECT COUNT(c.id) FROM post_comments c WHERE c.post_id = p.id) AS comment_count
     FROM posts p ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
-    ORDER BY p.created_at DESC, p.id DESC LIMIT ?`).bind(...values, limit + 1).all();
+    ORDER BY p.created_at DESC, p.id DESC LIMIT ?`).bind(now, now, ...values, limit + 1).all();
   const rows = result.results || [];
   const page = rows.slice(0, limit);
   return adminJson({ posts: page.map(row => postResult(row)),
@@ -104,31 +106,33 @@ async function listReports(db, url) {
     conditions.push('(created_at < ? OR (created_at = ? AND id < ?))');
     values.push(createdAt, createdAt, id);
   }
-  const result = await db.prepare(`SELECT * FROM (
+  const now = Date.now();
+  const result = await db.prepare(`SELECT *, ${authorBlockColumns('targets')} FROM (
     SELECT 'post' AS target_type, id, id AS post_id, item AS title, nickname,
       simple_description AS content, detailed_description, created_at, hidden, hidden_at, report_count, report_hidden,
-      hidden AS parent_hidden FROM posts WHERE report_count > 0
+      hidden AS parent_hidden, author_token FROM posts WHERE report_count > 0
     UNION ALL
     SELECT 'comment', c.id, c.post_id, p.item, c.nickname, c.content, '', c.created_at,
-      c.hidden, c.hidden_at, c.report_count, c.report_hidden, p.hidden
+      c.hidden, c.hidden_at, c.report_count, c.report_hidden, p.hidden, c.author_token
       FROM post_comments c JOIN posts p ON p.id = c.post_id WHERE c.report_count > 0
-    ) ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
-    ORDER BY created_at DESC, id DESC LIMIT ?`).bind(...values, limit + 1).all();
+    ) targets ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
+    ORDER BY created_at DESC, id DESC LIMIT ?`).bind(now, now, ...values, limit + 1).all();
   const rows = result.results || [], page = rows.slice(0, limit);
   return adminJson({ reports: page.map(row => ({ id: row.id, type: row.target_type, postId: row.post_id,
-    title: row.title, nickname: row.nickname, content: row.content, detailedDescription: row.detailed_description,
+    title: row.title, nickname: row.nickname, content: row.content, detailedDescription: row.detailed_description, ...authorBlockResult(row),
     createdAt: row.created_at, hidden: Boolean(row.hidden), hiddenAt: row.hidden_at,
     reportCount: row.report_count, reportHidden: Boolean(row.report_hidden), parentHidden: Boolean(row.parent_hidden) })),
     nextCursor: rows.length > limit ? encodeCursor(page.at(-1)) : null });
 }
 
 async function detailPost(db, id) {
-  const row = await db.prepare(`SELECT ${POST_COLUMNS},
+  const now = Date.now();
+  const row = await db.prepare(`SELECT ${POST_COLUMNS}, ${authorBlockColumns('p')},
     (SELECT COUNT(c.id) FROM post_comments c WHERE c.post_id = p.id) AS comment_count
-    FROM posts p WHERE p.id = ? LIMIT ?`).bind(id, 1).first();
+    FROM posts p WHERE p.id = ? LIMIT ?`).bind(now, now, id, 1).first();
   if (!row) throw missing('post');
-  const comments = await db.prepare(`SELECT ${COMMENT_COLUMNS} FROM post_comments
-    WHERE post_id = ? ORDER BY created_at ASC, id ASC`).bind(id).all();
+  const comments = await db.prepare(`SELECT ${COMMENT_COLUMNS}, ${authorBlockColumns()} FROM post_comments
+    WHERE post_id = ? ORDER BY created_at ASC, id ASC`).bind(now, now, id).all();
   return adminJson({ post: { ...postResult(row, true), comments: (comments.results || []).map(commentResult) } });
 }
 
@@ -245,8 +249,8 @@ async function adminPhoto(images, filename) {
 export async function handleModerationRequest(request, env) {
   try {
     const { adminDb, actorId } = await requireAdmin(request, env);
-    const db = env.DB;
-    if (!db) throw new AdminError(503, '관리자 기능이 설정되지 않았어요.');
+    if (!env.DB) throw new AdminError(503, '관리자 기능이 설정되지 않았어요.');
+    const db = primaryDatabase(env.DB);
     checkAdminOrigin(request);
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '');
@@ -259,11 +263,15 @@ export async function handleModerationRequest(request, env) {
       try { filename = decodeURIComponent(photo[1]); } catch { throw invalid('사진 파일명이 올바르지 않아요.'); }
       return await adminPhoto(env.IMAGES, filename);
     }
-    const match = /^\/api\/admin\/(posts|comments)\/([^/]+)(?:\/(hide|unhide|dismiss-reports))?$/.exec(path);
+    const match = /^\/api\/admin\/(posts|comments)\/([^/]+)(?:\/(hide|unhide|dismiss-reports|block))?$/.exec(path);
     if (!match) return adminJson({ error: '요청한 경로를 찾을 수 없어요.' }, 404);
     const [, resource, inputId, action] = match;
     const id = validateId(inputId);
     const type = resource === 'posts' ? 'post' : 'comment';
+    if (action === 'block') {
+      if (request.method !== 'POST') return adminJson({ error: '지원하지 않는 요청이에요.' }, 405);
+      return await blockAuthor(request, env, type, id, actorId);
+    }
     if (!action && type === 'post' && request.method === 'GET') return await detailPost(db, id);
     if (action && request.method === 'POST') return await setHidden(db, adminDb, type, id, action === 'hide', nowMs, actorId, action === 'dismiss-reports');
     if (!action && request.method === 'DELETE') return await deleteItem(db, adminDb, env.IMAGES, type, id, url.searchParams.get('force') === '1', nowMs, actorId);

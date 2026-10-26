@@ -114,6 +114,14 @@
     <div class="dialog-heading"><h2 id="detailTitle">게시물 상세</h2><button id="closeDetail" class="button quiet" type="button">닫기</button></div>
     <div id="detailContent"></div>
   </dialog>
+  <dialog id="blockDialog" class="force-dialog" aria-labelledby="blockTitle" aria-describedby="blockDescription blockWarning">
+    <h2 id="blockTitle">이용자 차단</h2>
+    <p id="blockDescription"></p>
+    <p id="blockWarning" class="hint">작성할 때 사용한 익명 쿠키의 브라우저를 차단해요. 관리자도 같은 쿠키를 사용하면 접속할 수 없어요. 쿠키 삭제·다른 브라우저 사용 시 새 식별자가 발급될 수 있어요. 기존 차단 기간은 지금 선택한 기간으로 변경돼요.</p>
+    <label for="blockDuration">차단 기간</label>
+    <select id="blockDuration" class="log-category"><option value="1d">1일</option><option value="7d">1주일 (7일)</option><option value="permanent">영구</option></select>
+    <div class="dialog-actions"><button id="cancelBlock" class="button" type="button">취소</button><button id="confirmBlock" class="button danger" type="button">차단</button></div>
+  </dialog>
   <dialog id="forceDialog" class="force-dialog" aria-labelledby="forceTitle">
     <h2 id="forceTitle">긴급 삭제</h2>
     <p id="forceDescription"></p>

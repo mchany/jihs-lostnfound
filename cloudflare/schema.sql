@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS posts (
   hidden INTEGER NOT NULL DEFAULT 0,
   hidden_at TEXT,
   report_count INTEGER NOT NULL DEFAULT 0 CHECK (report_count >= 0),
-  report_hidden INTEGER NOT NULL DEFAULT 0 CHECK (report_hidden IN (0, 1))
+  report_hidden INTEGER NOT NULL DEFAULT 0 CHECK (report_hidden IN (0, 1)),
+  author_token TEXT
 );
 
 CREATE TABLE IF NOT EXISTS post_comments (
@@ -35,7 +36,8 @@ CREATE TABLE IF NOT EXISTS post_comments (
   hidden INTEGER NOT NULL DEFAULT 0,
   hidden_at TEXT,
   report_count INTEGER NOT NULL DEFAULT 0 CHECK (report_count >= 0),
-  report_hidden INTEGER NOT NULL DEFAULT 0 CHECK (report_hidden IN (0, 1))
+  report_hidden INTEGER NOT NULL DEFAULT 0 CHECK (report_hidden IN (0, 1)),
+  author_token TEXT
 );
 
 CREATE INDEX IF NOT EXISTS post_comments_post_created_idx
@@ -92,3 +94,49 @@ BEGIN UPDATE content_reports SET status = 'dismissed' WHERE post_id = NEW.id AND
 CREATE TRIGGER comments_reports_review AFTER UPDATE OF report_count ON post_comments
 WHEN NEW.report_count = 0 AND OLD.report_count > 0
 BEGIN UPDATE content_reports SET status = 'dismissed' WHERE comment_id = NEW.id AND status = 'pending'; END;
+
+-- Cookie-based author blocks. Existing databases use versioned migrations.
+-- No content FK: deleting a source post/comment must not lift its author block.
+CREATE TABLE user_blocks (
+  token TEXT PRIMARY KEY NOT NULL CHECK (length(token) = 81
+    AND substr(token, 1, 17) = 'cookie-author:v1:' AND substr(token, 18) NOT GLOB '*[^0-9a-f]*'),
+  id TEXT NOT NULL UNIQUE,
+  duration TEXT NOT NULL CHECK (duration IN ('1d', '7d', 'permanent')),
+  expires_at INTEGER,
+  actor_id TEXT NOT NULL,
+  target_type TEXT NOT NULL CHECK (target_type IN ('post', 'comment')),
+  target_id TEXT NOT NULL,
+  target_text TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  CHECK ((duration = 'permanent' AND expires_at IS NULL)
+    OR (duration IN ('1d', '7d') AND expires_at IS NOT NULL AND typeof(expires_at) = 'integer'))
+);
+CREATE TABLE user_block_events (
+  id TEXT PRIMARY KEY NOT NULL,
+  token TEXT NOT NULL,
+  duration TEXT NOT NULL,
+  expires_at INTEGER,
+  actor_id TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  target_text TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX user_block_events_created_idx ON user_block_events (created_at DESC, id DESC);
+CREATE TRIGGER user_blocks_audit_insert AFTER INSERT ON user_blocks
+BEGIN
+  INSERT INTO user_block_events (id, token, duration, expires_at, actor_id, target_type, target_id, target_text, created_at)
+  VALUES (NEW.id, NEW.token, NEW.duration, NEW.expires_at, NEW.actor_id, NEW.target_type, NEW.target_id, NEW.target_text, NEW.created_at);
+END;
+CREATE TRIGGER user_blocks_audit_update AFTER UPDATE ON user_blocks
+BEGIN
+  INSERT INTO user_block_events (id, token, duration, expires_at, actor_id, target_type, target_id, target_text, created_at)
+  VALUES (NEW.id, NEW.token, NEW.duration, NEW.expires_at, NEW.actor_id, NEW.target_type, NEW.target_id, NEW.target_text, NEW.created_at);
+END;
+CREATE TRIGGER user_block_events_no_update BEFORE UPDATE ON user_block_events
+BEGIN SELECT RAISE(ABORT, 'Block events are immutable'); END;
+CREATE TRIGGER user_block_events_no_delete BEFORE DELETE ON user_block_events
+BEGIN SELECT RAISE(ABORT, 'Block events are immutable'); END;
+CREATE TRIGGER user_block_events_no_replace BEFORE INSERT ON user_block_events
+WHEN EXISTS (SELECT 1 FROM user_block_events WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'Block events are immutable'); END;
