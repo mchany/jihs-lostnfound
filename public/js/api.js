@@ -1,8 +1,19 @@
-async function request(path, options = {}) {
+async function request(path, options = {}, challenged = false) {
   const headers = { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
   const response = await fetch(`/api${path}`, { ...options, headers });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error || '요청을 처리하지 못했어요.');
+  if (response.status === 403 && payload.code === 'PASSWORD_CHALLENGE_REQUIRED' && !challenged && options.body) {
+    const { requestPasswordChallenge } = await import('./password-challenge.js');
+    const passwordTurnstileToken = await requestPasswordChallenge();
+    return request(path, { ...options, body: JSON.stringify({ ...JSON.parse(options.body), passwordTurnstileToken }) }, true);
+  }
+  if (!response.ok) {
+    const error = new Error(payload.error || '요청을 처리하지 못했어요.');
+    error.status = response.status;
+    error.code = payload.code;
+    error.retryAfter = Number(response.headers.get('Retry-After') || payload.retryAfter) || 0;
+    throw error;
+  }
   return payload;
 }
 

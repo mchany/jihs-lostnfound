@@ -78,6 +78,18 @@
       <div class="dialog-actions"><button type="button" class="button button-text" id="cancelDialog">취소</button><button type="submit" class="button button-primary" id="submitPost" disabled>게시물 등록</button></div>
     </form>
   </dialog>
+  <dialog id="passwordChallengeDialog" class="post-dialog auth-dialog" aria-labelledby="passwordChallengeTitle">
+    <form id="passwordChallengeForm" class="post-form">
+      <h2 id="passwordChallengeTitle">추가 인증</h2>
+      <p>비밀번호 확인 요청이 많아 추가 인증이 필요해요.</p>
+      <div class="field" id="passwordChallengeField" hidden>
+        <div id="passwordChallengeWidget"></div>
+        <small class="field-hint" id="passwordChallengeStatus" role="status"></small>
+        <button class="button button-text" id="passwordChallengeRetry" type="button" hidden>인증 다시 시도</button>
+      </div>
+      <div class="dialog-actions"><button class="button button-text" id="passwordChallengeCancel" type="button">취소</button><button class="button button-primary" id="passwordChallengeSubmit" type="submit" disabled>계속하기</button></div>
+    </form>
+  </dialog>
   <dialog id="authDialog" class="post-dialog auth-dialog">
     <form id="authForm" class="post-form">
       <div class="dialog-top"><div><h2 id="authTitle">게시물 확인</h2></div><button type="button" class="icon-button" id="closeAuth" aria-label="닫기">×</button></div>

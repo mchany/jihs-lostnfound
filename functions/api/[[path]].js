@@ -3,17 +3,36 @@ import { validateComment, validateCommentCredentials, validatePost } from '../..
 import { hashPassword, verifyPassword } from '../_shared/security.js';
 import { ensureResolvedCleanupSchema } from '../_shared/resolved-cleanup.js';
 import { submitReport } from '../_shared/reports.js';
+import { checkContentPassword, PasswordAttemptError, passwordStorageError } from '../../server/password-attempts.js';
+import { d1PasswordAttemptStore } from '../_shared/password-attempts.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = new Map([['image/jpeg', 'jpg'], ['image/png', 'png'], ['image/webp', 'webp'], ['image/gif', 'gif']]);
 
-function json(data, status = 200) {
-  return Response.json(data, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+function json(data, status = 200, headers = {}) {
+  return Response.json(data, { status, headers: { ...headers, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 }
 
 function errorResponse(error) {
+  if (error instanceof PasswordAttemptError) return json({ error: error.message, code: error.code,
+    ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}) }, error.status,
+    error.retryAfter ? { 'Retry-After': String(error.retryAfter) } : {});
   const status = Number(error.status) || 500;
   return json({ error: status < 500 ? error.message : '서버에서 처리 중 문제가 생겼어요.' }, status);
+}
+
+async function checkPassword(request, env, body, record, type = 'post', id = record.id, nickname = null) {
+  let store;
+  try { store = d1PasswordAttemptStore(env.DB); } catch { throw passwordStorageError(); }
+  return checkContentPassword({ store, secret: env.PASSWORD_PEPPER,
+    address: request.headers.get('CF-Connecting-IP') || 'unknown', type, id,
+    challengeToken: body.passwordTurnstileToken,
+    verifyChallenge: token => verifyTurnstile(request, token, env.TURNSTILE_SECRET_KEY, 'password_check'),
+    verify: async () => {
+      const valid = await verifyPassword(String(body.password || ''), record, env.PASSWORD_PEPPER);
+      return valid && (nickname === null || body.nickname === nickname);
+    }
+  });
 }
 
 function fail(message, status = 400) {
@@ -248,7 +267,7 @@ async function handle(request, env) {
 
   if (action === 'verify' && method === 'POST') {
     const body = await readBody(request);
-    if (!await verifyPassword(String(body.password || ''), post, env.PASSWORD_PEPPER)) return json({ error: '비밀번호가 맞지 않아요.' }, 403);
+    if (!await checkPassword(request, env, body, post)) return json({ error: '비밀번호가 맞지 않아요.' }, 403);
     return json({ ok: true });
   }
 
@@ -256,7 +275,7 @@ async function handle(request, env) {
 
     const body = await readBody(request);
     if (typeof body.resolved !== 'boolean') return json({ error: '변경할 상태를 확인해 주세요.' }, 400);
-    if (!await verifyPassword(String(body.password || ''), post, env.PASSWORD_PEPPER)) return json({ error: '비밀번호가 맞지 않아요.' }, 403);
+    if (!await checkPassword(request, env, body, post)) return json({ error: '비밀번호가 맞지 않아요.' }, 403);
     const resolvedAt = new Date().toISOString();
     await env.DB.prepare(`UPDATE posts
       SET resolved = ?,
@@ -289,8 +308,9 @@ async function handle(request, env) {
     const credentials = validateCommentCredentials(body);
     const row = await env.DB.prepare('SELECT id, nickname, password_salt, password_hash FROM post_comments WHERE id = ? AND post_id = ? AND hidden = 0 LIMIT 1').bind(commentId, id).first();
     if (!row) return json({ error: '댓글을 찾을 수 없어요.' }, 404);
-    const passwordValid = await verifyPassword(credentials.password, { passwordSalt: row.password_salt, passwordHash: row.password_hash }, env.PASSWORD_PEPPER);
-    if (!passwordValid || credentials.nickname !== row.nickname) return json({ error: '닉네임 또는 비밀번호가 맞지 않아요.' }, 403);
+    const passwordValid = await checkPassword(request, env, { ...body, ...credentials },
+      { passwordSalt: row.password_salt, passwordHash: row.password_hash }, 'comment', commentId, row.nickname);
+    if (!passwordValid) return json({ error: '닉네임 또는 비밀번호가 맞지 않아요.' }, 403);
     if (method === 'PUT') {
       const input = validateComment(body);
       if (!await verifyTurnstile(request, body.turnstileToken, env.TURNSTILE_SECRET_KEY, 'comment_update')) {
@@ -309,7 +329,7 @@ async function handle(request, env) {
 
   if (!action && method === 'PUT') {
     const body = await readBody(request);
-    if (!await verifyPassword(String(body.password || ''), post, env.PASSWORD_PEPPER)) return json({ error: '비밀번호가 맞지 않아요.' }, 403);
+    if (!await checkPassword(request, env, body, post)) return json({ error: '비밀번호가 맞지 않아요.' }, 403);
     const input = validatePost(body);
     if (!await verifyTurnstile(request, body.turnstileToken, env.TURNSTILE_SECRET_KEY, 'post_update')) {
       return json({ error: '자동 등록 확인에 실패했어요. 다시 인증해 주세요.' }, 403);
@@ -335,7 +355,7 @@ async function handle(request, env) {
 
   if (!action && method === 'DELETE') {
     const body = await readBody(request);
-    if (!await verifyPassword(String(body.password || ''), post, env.PASSWORD_PEPPER)) return json({ error: '비밀번호가 맞지 않아요.' }, 403);
+    if (!await checkPassword(request, env, body, post)) return json({ error: '비밀번호가 맞지 않아요.' }, 403);
     await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(id).run();
     await deletePhoto(env.IMAGES, post.photo);
     return json({ posts: await listPosts(env.DB) });

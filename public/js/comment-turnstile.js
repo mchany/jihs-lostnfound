@@ -30,7 +30,7 @@ function loadAPI() {
   return apiPromise;
 }
 
-export function commentTurnstile(prefix, action, submit) {
+export function commentTurnstile(prefix, action, submit, prompt = '댓글을 저장하기 전에 인증을 완료해 주세요.') {
   const field = document.getElementById(prefix + 'Field');
   const container = document.getElementById(prefix + 'Widget');
   const status = document.getElementById(prefix + 'Status');
@@ -72,7 +72,7 @@ export function commentTurnstile(prefix, action, submit) {
       if (!config.turnstileEnabled || !config.turnstileSiteKey) throw new Error('Turnstile is not configured');
       const api = await loadAPI();
       if (current !== generation) return;
-      status.textContent = '댓글을 저장하기 전에 인증을 완료해 주세요.';
+      status.textContent = prompt;
       widgetId = api.render(container, {
         sitekey: config.turnstileSiteKey,
         action,
@@ -105,8 +105,8 @@ export function commentTurnstile(prefix, action, submit) {
       let response = '';
       try { if (widgetId !== null && active && token) response = window.turnstile.getResponse(widgetId); } catch {}
       if (!response) {
-        fail('댓글을 저장하기 전에 인증을 완료해 주세요.');
-        throw new Error('댓글을 저장하기 전에 인증을 완료해 주세요.');
+        fail(prompt);
+        throw new Error(prompt);
       }
       return response;
     },

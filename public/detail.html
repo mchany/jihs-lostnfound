@@ -74,6 +74,18 @@
   </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="/js/theme.js"></script>
+  <dialog id="passwordChallengeDialog" class="post-dialog auth-dialog" aria-labelledby="passwordChallengeTitle">
+    <form id="passwordChallengeForm" class="post-form">
+      <h2 id="passwordChallengeTitle">추가 인증</h2>
+      <p>비밀번호 확인 요청이 많아 추가 인증이 필요해요.</p>
+      <div class="field" id="passwordChallengeField" hidden>
+        <div id="passwordChallengeWidget"></div>
+        <small class="field-hint" id="passwordChallengeStatus" role="status"></small>
+        <button class="button button-text" id="passwordChallengeRetry" type="button" hidden>인증 다시 시도</button>
+      </div>
+      <div class="dialog-actions"><button class="button button-text" id="passwordChallengeCancel" type="button">취소</button><button class="button button-primary" id="passwordChallengeSubmit" type="submit" disabled>계속하기</button></div>
+    </form>
+  </dialog>
   <script type="module" src="/js/detail.js?hallmark=detail-no-type-tag"></script>
 </body>
 </html>
