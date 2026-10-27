@@ -101,15 +101,17 @@ CREATE TABLE user_blocks (
   token TEXT PRIMARY KEY NOT NULL CHECK (length(token) = 81
     AND substr(token, 1, 17) = 'cookie-author:v1:' AND substr(token, 18) NOT GLOB '*[^0-9a-f]*'),
   id TEXT NOT NULL UNIQUE,
-  duration TEXT NOT NULL CHECK (duration IN ('1d', '7d', 'permanent')),
+  duration TEXT NOT NULL CHECK (duration = 'permanent'
+    OR (duration = printf('%dd', CAST(duration AS INTEGER)) AND CAST(duration AS INTEGER) BETWEEN 1 AND 36500)),
   expires_at INTEGER,
   actor_id TEXT NOT NULL,
   target_type TEXT NOT NULL CHECK (target_type IN ('post', 'comment')),
   target_id TEXT NOT NULL,
   target_text TEXT NOT NULL,
   created_at TEXT NOT NULL,
+  reason TEXT CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500),
   CHECK ((duration = 'permanent' AND expires_at IS NULL)
-    OR (duration IN ('1d', '7d') AND expires_at IS NOT NULL AND typeof(expires_at) = 'integer'))
+    OR (duration <> 'permanent' AND expires_at IS NOT NULL AND typeof(expires_at) = 'integer'))
 );
 CREATE TABLE user_block_events (
   id TEXT PRIMARY KEY NOT NULL,
@@ -120,18 +122,19 @@ CREATE TABLE user_block_events (
   target_type TEXT NOT NULL,
   target_id TEXT NOT NULL,
   target_text TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  reason TEXT CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500)
 );
 CREATE INDEX user_block_events_created_idx ON user_block_events (created_at DESC, id DESC);
 CREATE TRIGGER user_blocks_audit_insert AFTER INSERT ON user_blocks
 BEGIN
-  INSERT INTO user_block_events (id, token, duration, expires_at, actor_id, target_type, target_id, target_text, created_at)
-  VALUES (NEW.id, NEW.token, NEW.duration, NEW.expires_at, NEW.actor_id, NEW.target_type, NEW.target_id, NEW.target_text, NEW.created_at);
+  INSERT INTO user_block_events (id, token, duration, expires_at, actor_id, target_type, target_id, target_text, created_at, reason)
+  VALUES (NEW.id, NEW.token, NEW.duration, NEW.expires_at, NEW.actor_id, NEW.target_type, NEW.target_id, NEW.target_text, NEW.created_at, NEW.reason);
 END;
 CREATE TRIGGER user_blocks_audit_update AFTER UPDATE ON user_blocks
 BEGIN
-  INSERT INTO user_block_events (id, token, duration, expires_at, actor_id, target_type, target_id, target_text, created_at)
-  VALUES (NEW.id, NEW.token, NEW.duration, NEW.expires_at, NEW.actor_id, NEW.target_type, NEW.target_id, NEW.target_text, NEW.created_at);
+  INSERT INTO user_block_events (id, token, duration, expires_at, actor_id, target_type, target_id, target_text, created_at, reason)
+  VALUES (NEW.id, NEW.token, NEW.duration, NEW.expires_at, NEW.actor_id, NEW.target_type, NEW.target_id, NEW.target_text, NEW.created_at, NEW.reason);
 END;
 CREATE TRIGGER user_block_events_no_update BEFORE UPDATE ON user_block_events
 BEGIN SELECT RAISE(ABORT, 'Block events are immutable'); END;

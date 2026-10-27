@@ -1,4 +1,4 @@
-import { formatAdminLog } from './admin-log-format.js';
+import { formatAdminLog, formatBlockDuration } from './admin-log-format.js';
 
 const SESSION_KEY = 'jihs-admin-session';
 const $ = id => document.getElementById(id);
@@ -194,8 +194,17 @@ function openBlock(target) {
   if (state.mutation || !target.canBlock) return;
   state.blockTarget = target;
   $('blockDescription').textContent = `“${target.nickname || '작성자'}”의 사이트 접속을 차단해요.`;
-  $('blockDuration').value = '1d';
+  resetBlockForm();
   $('blockDialog').showModal(); $('blockDuration').focus();
+}
+function updateBlockDuration() {
+  const days = $('blockDuration').value === 'days';
+  $('blockDaysField').hidden = !days;
+  $('blockDays').disabled = !days; $('blockDays').required = days;
+}
+function resetBlockForm() {
+  $('blockDuration').value = 'days'; $('blockDays').value = '1'; $('blockReason').value = '';
+  $('blockNotice').textContent = ''; updateBlockDuration();
 }
 function controls(target) {
   const wrapper = element('div');
@@ -363,14 +372,15 @@ async function loadLogs(append = false) {
 }
 function renderUserBlock(block) {
   const card = element('article', 'blocked-user-card');
-  const duration = { '1d': '1일', '7d': '7일', permanent: '영구' }[block.duration] || block.duration;
+  const duration = formatBlockDuration(block.duration);
   const badges = element('div', 'badges');
   badges.append(element('span', 'badge hidden-badge', `${duration} 차단 중`));
   card.append(badges, element('h3', '', block.nickname || '작성자 정보 없음'),
     element('p', 'meta', `차단 기준: ${block.targetType === 'comment' ? '댓글' : '게시물'} 작성자`),
     element('p', 'meta', `차단 관리자: ${block.adminId}`),
     element('p', 'meta', `차단 시각: ${formatDate(block.createdAt)}`),
-    element('p', 'meta', block.expiresAt ? `차단 만료: ${formatDate(block.expiresAt)}` : '차단 만료: 없음 (영구)'));
+    element('p', 'meta', block.expiresAt ? `차단 만료: ${formatDate(block.expiresAt)}` : '차단 만료: 없음 (영구)'),
+    element('p', 'meta block-reason', `차단 사유: ${block.reason || '기록 없음'}`));
   const actions = element('div', 'actions');
   actions.append(operationButton('차단 해제', '', () => { void releaseBlock(block); }));
   card.append(actions); $('blocksList').append(card);
@@ -450,7 +460,7 @@ function openForce(target) {
   $('forceDescription').textContent = `“${target.label}”을 7일 대기 없이 영구 삭제해요.`;
   $('forceDialog').showModal(); $('forceText').focus();
 }
-async function perform(target, action, duration) {
+async function perform(target, action, duration, reason) {
   if (state.mutation) return;
   mutationBusy(true); notice('actionNotice');
   const path = `/api/admin/${target.type === 'post' ? 'posts' : 'comments'}/${encodeURIComponent(target.id)}`;
@@ -458,7 +468,7 @@ async function perform(target, action, duration) {
   try {
     const result = await apiJson(action === 'delete' ? path : action === 'force' ? `${path}?force=1` : `${path}/${action}`, {
       method: ['delete', 'force'].includes(action) ? 'DELETE' : 'POST',
-      ...(action === 'block' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ duration }) } : {})
+      ...(action === 'block' ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ duration, reason }) } : {})
     });
     if (action === 'block' && result.blocksCurrentBrowser) { window.location.reload(); return; }
     if (target.type === 'post' && ['delete', 'force'].includes(action) && detailId === target.id) $('detailDialog').close();
@@ -578,11 +588,20 @@ $('loadMore').addEventListener('click', () => { void loadList(true); });
 $('closeDetail').addEventListener('click', () => $('detailDialog').close());
 $('detailDialog').addEventListener('close', () => { state.detailId = null; detailController?.abort(); revoke(detailUrls); $('detailContent').replaceChildren(); });
 $('cancelBlock').addEventListener('click', () => $('blockDialog').close());
-$('blockDialog').addEventListener('close', () => { state.blockTarget = null; $('blockDuration').value = '1d'; });
+$('blockDialog').addEventListener('close', () => { state.blockTarget = null; resetBlockForm(); });
+$('blockDuration').addEventListener('change', updateBlockDuration);
 $('confirmBlock').addEventListener('click', () => {
-  if (state.mutation || !state.blockTarget || !['1d', '7d', 'permanent'].includes($('blockDuration').value)) return;
-  const target = state.blockTarget, duration = $('blockDuration').value;
-  state.blockTarget = null; $('blockDialog').close(); void perform(target, 'block', duration);
+  if (state.mutation || !state.blockTarget) return;
+  const mode = $('blockDuration').value, days = $('blockDays').value;
+  if (!['days', 'permanent'].includes(mode) || (mode === 'days' && (!/^[1-9]\d{0,4}$/.test(days) || Number(days) > 36500))) {
+    $('blockNotice').textContent = '차단 일수는 1~36,500일의 정수로 입력해 주세요.'; $('blockDays').focus(); return;
+  }
+  const reason = $('blockReason').value.replace(/\r\n?/g, '\n').trim();
+  if (!reason || reason.length > 500 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(reason)) {
+    $('blockNotice').textContent = '차단 사유는 1~500자로 입력해 주세요.'; $('blockReason').focus(); return;
+  }
+  const target = state.blockTarget, duration = mode === 'permanent' ? 'permanent' : `${days}d`;
+  state.blockTarget = null; $('blockDialog').close(); void perform(target, 'block', duration, reason);
 });
 $('cancelForce').addEventListener('click', () => $('forceDialog').close());
 $('forceDialog').addEventListener('close', () => { state.forceTarget = null; $('forceText').value = ''; $('confirmForce').disabled = true; });
