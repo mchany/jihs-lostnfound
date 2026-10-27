@@ -104,3 +104,5 @@ Cloudflare → Workers & Pages → jihs-lostnfound → Settings → Variables an
 ## 후속 이용자 차단
 
 [쿠키 기반 이용자 차단·해제](user-blocks.md)의 불변 이력은 콘텐츠 DB의 `user_block_events`에 저장해요. 모든 활동·콘텐츠 필터는 이 이력과 기존 ADMIN_DB 이벤트를 시간·ID 순으로 합쳐 조회하고, 인증 필터는 ADMIN_DB만 조회해요. 차단 기간·만료(KST)·대상 닉네임·관리자 ID를 표시하며 식별 해시나 쿠키는 반환하지 않아요. 해제 이벤트는 기존 테이블의 `duration = 'unblocked'`를 `eventType = 'unblock'`으로 반환해 **차단을 해제했습니다**로 표시해요. 해제와 감사 추가는 같은 트랜잭션으로 커밋하고 기존 차단 이력은 남겨요. 구 HMAC 차단 이벤트도 기록으로 보존하되 활성 차단으로 승계하지 않아요.
+
+후속 일수 지정·사유 기능은 차단 목록과 활동 로그에 차단 사유를 함께 표시해요. 사유는 필수 1~500자이며 재차단 전의 사유도 불변 이벤트로 남아요. 과거 사유는 기록 없음으로 표시하며 차단 해제 시에도 기존 사유를 이력에 보존해요. 콘텐츠 DB의 `0005_custom_block_periods.sql`이 필요하고 ADMIN_DB는 변경하지 않아요.

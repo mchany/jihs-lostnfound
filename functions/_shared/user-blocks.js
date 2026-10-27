@@ -1,7 +1,15 @@
 import { readAnonymousIdentity } from '../../server/anonymous-identity.js';
 import { AdminError, adminJson, encode64, decode64 } from './admin.js';
 
-export const BLOCK_DURATIONS = Object.freeze({ '1d': 86400000, '7d': 604800000, permanent: null });
+export const MAX_BLOCK_DAYS = 36500;
+export const MAX_BLOCK_REASON = 500;
+const MAX_BLOCK_BODY_BYTES = 4096;
+function blockDays(duration) {
+  if (duration === 'permanent') return null;
+  if (typeof duration !== 'string' || !/^[1-9]\d{0,4}d$/.test(duration)
+    || Number(duration.slice(0, -1)) > MAX_BLOCK_DAYS) throw new AdminError(400, `차단 기간은 1~${MAX_BLOCK_DAYS}일 또는 영구로 선택해 주세요.`);
+  return Number(duration.slice(0, -1));
+}
 const TOKEN = /^cookie-author:v1:[a-f0-9]{64}$/;
 export class AuthorIdentityError extends Error {
   constructor(status, message, code) { super(message); Object.assign(this, { status, code }); }
@@ -62,12 +70,12 @@ export async function listUserBlocks(db, url, now = Date.now()) {
       values.push(createdAt, createdAt, id);
     } catch { throw new AdminError(400, '목록 커서가 올바르지 않아요.'); }
   }
-  const result = await db.prepare(`SELECT id, duration, expires_at, actor_id, target_type, target_id, target_text, created_at
+  const result = await db.prepare(`SELECT id, duration, expires_at, actor_id, target_type, target_id, target_text, created_at, reason
     FROM user_blocks WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`)
     .bind(...values, limit + 1).all();
   const rows = result.results || [], page = rows.slice(0, limit);
   return adminJson({ blocks: page.map(row => ({ id: row.id, nickname: row.target_text, adminId: row.actor_id,
-    targetType: row.target_type, targetId: row.target_id, createdAt: row.created_at, duration: row.duration,
+    targetType: row.target_type, targetId: row.target_id, createdAt: row.created_at, duration: row.duration, reason: row.reason,
     expiresAt: row.expires_at === null ? null : new Date(row.expires_at).toISOString() })),
   nextCursor: rows.length > limit ? blockCursor(page.at(-1)) : null });
 }
@@ -79,8 +87,8 @@ export async function unblockUser(db, id, actorId, now = Date.now()) {
   // Audit insertion and release commit together, including audit-trigger failure.
   const results = await db.batch([
     db.prepare(`INSERT INTO user_block_events
-      (id, token, duration, expires_at, actor_id, target_type, target_id, target_text, created_at)
-      SELECT ?, token, 'unblocked', ?, ?, target_type, target_id, target_text, ? FROM user_blocks
+      (id, token, duration, expires_at, actor_id, target_type, target_id, target_text, created_at, reason)
+      SELECT ?, token, 'unblocked', ?, ?, target_type, target_id, target_text, ?, reason FROM user_blocks
       WHERE id = ? AND (expires_at IS NULL OR expires_at > ?)`)
       .bind(eventId, now, actorId, new Date(now).toISOString(), id, now),
     db.prepare(`DELETE FROM user_blocks WHERE id = ? AND EXISTS
@@ -93,10 +101,10 @@ export async function unblockUser(db, id, actorId, now = Date.now()) {
 }
 
 export async function blockAuthor(request, env, type, id, actorId) {
-  if (Number(request.headers.get('Content-Length') || 0) > 1024) throw new AdminError(413, '요청 용량이 너무 커요.');
+  if (Number(request.headers.get('Content-Length') || 0) > MAX_BLOCK_BODY_BYTES) throw new AdminError(413, '요청 용량이 너무 커요.');
   let body;
   try {
-    // Read at most 1 KiB, including clients without Content-Length.
+    // Bound the UTF-8 body, including clients without Content-Length.
     const reader = request.body?.getReader();
     const chunks = []; let size = 0;
     if (reader) {
@@ -105,7 +113,7 @@ export async function blockAuthor(request, env, type, id, actorId) {
           const { value, done } = await reader.read();
           if (done) break;
           size += value.byteLength;
-          if (size > 1024) { await reader.cancel(); throw new AdminError(413, '요청 용량이 너무 커요.'); }
+          if (size > MAX_BLOCK_BODY_BYTES) { await reader.cancel(); throw new AdminError(413, '요청 용량이 너무 커요.'); }
           chunks.push(value);
         }
       } finally { reader.releaseLock(); }
@@ -114,26 +122,32 @@ export async function blockAuthor(request, env, type, id, actorId) {
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
     body = JSON.parse(new TextDecoder().decode(bytes));
   } catch (error) { if (error instanceof AdminError) throw error; throw new AdminError(400, '차단 기간을 선택해 주세요.'); }
-  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1
-    || typeof body.duration !== 'string' || !Object.hasOwn(BLOCK_DURATIONS, body.duration)) throw new AdminError(400, '차단 기간을 선택해 주세요.');
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 2
+    || !Object.hasOwn(body, 'duration') || !Object.hasOwn(body, 'reason')) throw new AdminError(400, '차단 기간과 사유를 입력해 주세요.');
+  const days = blockDays(body.duration);
+  if (typeof body.reason !== 'string') throw new AdminError(400, '차단 사유를 입력해 주세요.');
+  const reason = body.reason.replace(/\r\n?/g, '\n').trim();
+  if (!reason || reason.length > MAX_BLOCK_REASON || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(reason)) {
+    throw new AdminError(400, `차단 사유는 1~${MAX_BLOCK_REASON}자로 입력해 주세요.`);
+  }
   const db = primaryDatabase(env.DB);
   const table = type === 'post' ? 'posts' : 'post_comments';
   const row = await db.prepare(`SELECT author_token, nickname FROM ${table} WHERE id = ?`).bind(id).first();
   if (!row) throw new AdminError(404, '항목을 찾을 수 없어요.');
   if (!TOKEN.test(row.author_token || '')) throw new AdminError(409, '이전 글에는 작성자 식별 정보가 없어 차단할 수 없어요.');
   const now = Date.now();
-  const expiresAt = BLOCK_DURATIONS[body.duration] === null ? null : now + BLOCK_DURATIONS[body.duration];
+  const expiresAt = days === null ? null : now + days * 86400000;
   const blocksCurrentBrowser = row.author_token === await requestAuthorToken(request, env);
   // Snapshot the creator, never the editor/reporter. The trigger commits the immutable
   // audit event in the same transaction; a failed audit rolls the block back too.
   const result = await db.prepare(`INSERT INTO user_blocks
-    (token, id, duration, expires_at, actor_id, target_type, target_id, target_text, created_at)
-    SELECT author_token, ?, ?, ?, ?, ?, id, nickname, ? FROM ${table} WHERE id = ? AND author_token = ?
+    (token, id, duration, expires_at, actor_id, target_type, target_id, target_text, created_at, reason)
+    SELECT author_token, ?, ?, ?, ?, ?, id, nickname, ?, ? FROM ${table} WHERE id = ? AND author_token = ?
     ON CONFLICT(token) DO UPDATE SET id = excluded.id, duration = excluded.duration,
       expires_at = excluded.expires_at, actor_id = excluded.actor_id, target_type = excluded.target_type,
-      target_id = excluded.target_id, target_text = excluded.target_text, created_at = excluded.created_at`)
-    .bind(crypto.randomUUID(), body.duration, expiresAt, actorId, type, new Date(now).toISOString(), id, row.author_token).run();
+      target_id = excluded.target_id, target_text = excluded.target_text, created_at = excluded.created_at, reason = excluded.reason`)
+    .bind(crypto.randomUUID(), body.duration, expiresAt, actorId, type, new Date(now).toISOString(), reason, id, row.author_token).run();
   if (result.success === false) throw new Error('Block could not be saved');
   if (!(Number(result.meta?.changes) > 0)) throw new AdminError(409, '항목이 변경되었어요. 목록을 새로고침해 주세요.');
-  return adminJson({ ok: true, duration: body.duration, expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(), blocksCurrentBrowser });
+  return adminJson({ ok: true, duration: body.duration, reason, expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(), blocksCurrentBrowser });
 }

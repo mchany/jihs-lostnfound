@@ -69,6 +69,9 @@ input::placeholder { color: var(--color-muted); }
 .author-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .author-line .button { font-size: .78rem; padding: 5px 10px; }
 #blockDuration { width: 100%; margin-top: 4px; }
+#blockDays, #blockReason { width: 100%; margin-top: 4px; }
+#blockReason { font: inherit; color: var(--color-ink); background: var(--color-paper-2); border: 1px solid var(--color-rule); border-radius: 8px; padding: 11px 12px; resize: vertical; }
+.block-reason { white-space: pre-wrap; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .actions .button { font-size: .8rem; padding-inline: 12px; }
 .delete-hint { font-size: .77rem; color: var(--color-muted); margin-top: 7px; }

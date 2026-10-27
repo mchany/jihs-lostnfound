@@ -8,6 +8,11 @@ export function formatLogTime(value) {
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
 }
 
+export function formatBlockDuration(duration) {
+  if (duration === 'permanent') return '영구';
+  return typeof duration === 'string' && /^[1-9]\d*d$/.test(duration) ? `${duration.slice(0, -1)}일` : duration;
+}
+
 export function formatAdminLog(log) {
   const prefix = `${formatLogTime(log.createdAt)} 관리자 ${log.adminId}가 `;
   if (log.eventType === 'login') return prefix + '로그인했습니다.';
@@ -16,9 +21,10 @@ export function formatAdminLog(log) {
   const text = log.targetText ?? (log.targetType === 'comment' ? '내용 기록 없음' : '제목 기록 없음');
   if (log.eventType === 'unblock') return prefix + `${target} 작성자 ${text} (${log.targetId})의 차단을 해제했습니다.`;
   if (log.eventType === 'block') {
-    const duration = { '1d': '1일', '7d': '7일', permanent: '영구' }[log.duration] || log.duration;
+    const duration = formatBlockDuration(log.duration);
     return prefix + `${target} 작성자 ${text} (${log.targetId})를 ${duration} 차단했습니다.`
-      + (log.expiresAt ? ` 만료: ${formatLogTime(log.expiresAt)} (KST)` : '');
+      + (log.expiresAt ? ` 만료: ${formatLogTime(log.expiresAt)} (KST)` : '')
+      + ` 사유: ${log.reason || '기록 없음'}`;
   }
   if (log.eventType === 'report_dismiss') return prefix + `${target} ${text} (${log.targetId})의 신고를 반려했습니다.`;
   const verb = { hide: '숨겼습니다.', unhide: '복구했습니다.', delete: '삭제했습니다.', force_delete: '삭제했습니다. (긴급 삭제)' }[log.eventType];

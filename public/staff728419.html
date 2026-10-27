@@ -128,7 +128,16 @@
     <p id="blockDescription"></p>
     <p id="blockWarning" class="hint">작성할 때 사용한 익명 쿠키의 브라우저를 차단해요. 관리자도 같은 쿠키를 사용하면 접속할 수 없어요. 쿠키 삭제·다른 브라우저 사용 시 새 식별자가 발급될 수 있어요. 기존 차단 기간은 지금 선택한 기간으로 변경돼요.</p>
     <label for="blockDuration">차단 기간</label>
-    <select id="blockDuration" class="log-category"><option value="1d">1일</option><option value="7d">1주일 (7일)</option><option value="permanent">영구</option></select>
+    <select id="blockDuration" class="log-category"><option value="days">일수 지정</option><option value="permanent">영구</option></select>
+    <div id="blockDaysField">
+      <label for="blockDays">차단 일수</label>
+      <input id="blockDays" type="number" min="1" max="36500" step="1" inputmode="numeric" required aria-describedby="blockDaysHint">
+      <p id="blockDaysHint" class="hint">1~36,500일의 정수를 입력해 주세요.</p>
+    </div>
+    <label for="blockReason">차단 사유</label>
+    <textarea id="blockReason" rows="4" maxlength="500" required aria-describedby="blockReasonHint"></textarea>
+    <p id="blockReasonHint" class="hint">사유는 필수이며 최대 500자까지 입력할 수 있어요. 관리자 차단 목록과 활동 로그에 기록돼요.</p>
+    <p id="blockNotice" class="notice error" role="alert"></p>
     <div class="dialog-actions"><button id="cancelBlock" class="button" type="button">취소</button><button id="confirmBlock" class="button danger" type="button">차단</button></div>
   </dialog>
   <dialog id="forceDialog" class="force-dialog" aria-labelledby="forceTitle">

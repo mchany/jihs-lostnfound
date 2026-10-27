@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { formatBlockDuration } from '../public/js/admin-log-format.js';
 
 const js = readFileSync(new URL('../public/js/admin.js', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../public/staff728419.html', import.meta.url), 'utf8');
@@ -21,7 +22,7 @@ function fixture() {
   const context = { $, AbortController, URLSearchParams, blocksController: null, session: true, confirmed: true, confirmations: 0,
     state: { mutation: false, loggingOut: false, blockCursor: null, blockRevision: 0, blocksLoading: false },
     document: { createElement: node, querySelectorAll: () => [] },
-    formatDate: value => value,
+    formatDate: value => value, formatBlockDuration,
     storedSession: () => context.session,
     window: { confirm(message) { context.confirmations++; context.confirmationText = message; return context.confirmed; } },
     mutationBusy(value) { context.state.mutation = value; },
@@ -53,9 +54,19 @@ test('blocked cards render author input as text and show duration, issuer, expir
   assert.equal(card.children.find(child => child.tag === 'h3').textContent, block.nickname);
   assert.ok(card.children.some(child => child.textContent.includes('영구')));
   assert.ok(card.children.some(child => child.textContent.includes('teacher7')));
+  assert.ok(card.children.some(child => child.textContent.includes('차단 사유: 기록 없음')));
   const action = card.children.at(-1).children[0];
   assert.equal(action.textContent, '차단 해제'); action.listeners.click();
   assert.equal(f.calls.length, 0); assert.ok(f.context.confirmationText.includes(block.nickname));
+});
+
+test('custom duration and multiline block reasons are rendered as text on active block cards', () => {
+  const f = fixture();
+  const reason = '<script>alert(1)</script>\n반복 도배';
+  f.context.renderUserBlock({ ...block, duration: '28d', reason });
+  const card = f.$('blocksList').children[0];
+  assert.equal(card.children[0].children[0].textContent, '28일 차단 중');
+  assert.ok(card.children.some(child => child.textContent === '차단 사유: ' + reason));
 });
 
 test('confirmation cancellation sends nothing; repeated release clicks send one bodyless request and refresh the list', async () => {

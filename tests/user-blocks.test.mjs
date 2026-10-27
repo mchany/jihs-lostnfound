@@ -19,6 +19,7 @@ const ORIGIN = 'https://blocks-test.invalid';
 const SECRET = 'user-block-unit-test-fixture-not-a-real-secret';
 const NOW = Date.parse('2026-10-26T03:00:00Z');
 const DAY = 86400000;
+const REASON = '[TEST] 반복적인 악성 게시물 작성';
 const A = 'browser-a', B = 'browser-b', ADMIN = 'browser-admin';
 Object.defineProperty(webcrypto.subtle, 'timingSafeEqual', {
   configurable: true, value: (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b))
@@ -70,7 +71,7 @@ async function fixture(t) {
     headers: { 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Type': 'text/html' } })) {
     return middleware({ request: request(path, options), env, next });
   }
-  const block = (type, id, duration) => admin(`${type}/${id}/block`, { method: 'POST', body: { duration } });
+  const block = (type, id, duration, reason = REASON) => admin(`${type}/${id}/block`, { method: 'POST', body: { duration, reason } });
   return { env, request, pub, admin, logs, create, comment, access, block, cookies, token: client => requestAuthorToken(request('/', { client }), env), setNow(value) { now = value; } };
 }
 
@@ -109,13 +110,13 @@ test('creation captures the verified creator cookie digest; editing and reportin
   assert.equal((await f.access('/', { client: B })).status, 200);
 });
 
-for (const [duration, offset] of [['1d', DAY], ['7d', 7 * DAY], ['permanent', null]]) {
+for (const [duration, offset] of [['1d', DAY], ['7d', 7 * DAY], ['28d', 28 * DAY], ['permanent', null]]) {
   test(`${duration} stores expiration and enforces its exact boundary on all surfaces`, async t => {
     const f = await fixture(t), post = await f.create();
     const blocked = await f.block('posts', post.id, duration);
     assert.equal(blocked.status, 200);
     const expected = offset === null ? null : NOW + offset;
-    assert.deepEqual(await blocked.json(), { ok: true, duration, expiresAt: expected === null ? null : new Date(expected).toISOString(), blocksCurrentBrowser: false });
+    assert.deepEqual(await blocked.json(), { ok: true, duration, reason: REASON, expiresAt: expected === null ? null : new Date(expected).toISOString(), blocksCurrentBrowser: false });
     const row = f.env.DB.sqlite.prepare('SELECT * FROM user_blocks').get();
     assert.equal(row.expires_at, expected); assert.equal(row.duration, duration);
     let calls = 0;
@@ -177,7 +178,7 @@ test('reblocking replaces the duration atomically and preserves immutable histor
   t.mock.method(console, 'error', () => {});
   f.env.DB.sqlite.exec("CREATE TRIGGER test_block_audit_fail BEFORE INSERT ON user_block_events BEGIN SELECT RAISE(ABORT, 'test'); END;");
   const before = f.env.DB.sqlite.prepare('SELECT * FROM user_blocks').get();
-  assert.equal((await f.block('posts', post.id, '7d')).status, 500);
+  assert.equal((await f.block('posts', post.id, '7d', '저장에 실패한 새 사유')).status, 500);
   assert.deepEqual(f.env.DB.sqlite.prepare('SELECT * FROM user_blocks').get(), before);
   assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM user_block_events').get().n, 2);
 });
@@ -222,7 +223,7 @@ test('block mutations require admin authorization, same origin, a valid target a
     { duration: 'permanent', token: await f.token(B) }, { duration: 'constructor' }]) {
     assert.equal((await f.admin(path, { method: 'POST', body })).status, 400);
   }
-  assert.equal((await f.admin(path, { method: 'POST', body: 'x'.repeat(1025) })).status, 413);
+  assert.equal((await f.admin(path, { method: 'POST', body: 'x'.repeat(4097) })).status, 413);
   assert.equal((await f.block('posts', crypto.randomUUID(), '1d')).status, 404);
   f.env.DB.sqlite.prepare('UPDATE posts SET author_token = NULL WHERE id = ?').run(post.id);
   const legacy = await f.admin('posts/' + post.id).then(r => r.json());
@@ -343,7 +344,7 @@ test('fresh cookie schema matches upgraded runtime tables, indexes and triggers 
   const fresh = memoryD1(true, false), upgraded = memoryD1(false, false);
   t.after(() => { fresh.sqlite.close(); upgraded.sqlite.close(); });
   upgraded.sqlite.exec(readFileSync(new URL('./fixtures/content-before-user-blocks.sql', import.meta.url), 'utf8'));
-  for (const name of ['0003_user_blocks.sql', '0004_cookie_user_blocks.sql']) {
+  for (const name of ['0003_user_blocks.sql', '0004_cookie_user_blocks.sql', '0005_custom_block_periods.sql']) {
     upgraded.sqlite.exec(readFileSync(new URL('../cloudflare/migrations/' + name, import.meta.url), 'utf8'));
   }
   const runtimeSchema = db => db.sqlite.prepare(`SELECT type,name,tbl_name,sql FROM sqlite_master
@@ -358,7 +359,7 @@ test('fresh cookie schema matches upgraded runtime tables, indexes and triggers 
 
 test('blocked list returns only active users with stable pagination, including deleted-source users and no cookie identifiers', async t => {
   const f = await fixture(t);
-  const insert = f.env.DB.sqlite.prepare('INSERT INTO user_blocks VALUES (?,?,?,?,?,?,?,?,?)');
+  const insert = f.env.DB.sqlite.prepare('INSERT INTO user_blocks (token,id,duration,expires_at,actor_id,target_type,target_id,target_text,created_at) VALUES (?,?,?,?,?,?,?,?,?)');
   const ids = [];
   for (let i = 0; i < 55; i++) {
     const id = crypto.randomUUID(); ids.push(id);
@@ -536,4 +537,76 @@ test('unblock rejects a nonempty stream immediately, even with Content-Length ze
   assert.equal(response.status, 400); assert.equal(cancelled, true);
   assert.deepEqual(f.env.DB.sqlite.prepare('SELECT * FROM user_blocks').get(), block);
   assert.equal(f.env.DB.sqlite.prepare("SELECT COUNT(*) AS n FROM user_block_events WHERE duration='unblocked'").get().n, 0);
+});
+
+test('custom and maximum days retain normalized reasons in active blocks, reblock history and logs after release', async t => {
+  const f = await fixture(t), post = await f.create();
+  const reason = '  반복 도배\r\n<script>관리자 검토</script>  ';
+  const normalized = '반복 도배\n<script>관리자 검토</script>';
+  const first = await f.block('posts', post.id, '28d', reason);
+  assert.equal(first.status, 200); assert.equal((await first.json()).reason, normalized);
+  const original = (await (await f.admin('blocks')).json()).blocks[0];
+  assert.equal(original.duration, '28d'); assert.equal(original.reason, normalized);
+  assert.equal(original.expiresAt, new Date(NOW + 28 * DAY).toISOString());
+  assert.equal((await f.block('posts', post.id, '36500d', '새 차단 사유')).status, 200);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT expires_at FROM user_blocks').get().expires_at, NOW + 36500 * DAY);
+  assert.equal((await f.block('posts', post.id, 'permanent', '영구 사유')).status, 200);
+  const current = (await (await f.admin('blocks')).json()).blocks[0];
+  assert.equal(current.reason, '영구 사유'); assert.equal(current.expiresAt, null);
+  assert.equal((await f.admin(`blocks/${current.id}/unblock`, { method: 'POST' })).status, 200);
+  const events = f.env.DB.sqlite.prepare('SELECT reason FROM user_block_events ORDER BY rowid').all();
+  assert.deepEqual(events.map(row => row.reason), [normalized, '새 차단 사유', '영구 사유', '영구 사유']);
+  const logs = (await (await f.logs('?category=content')).json()).logs;
+  const log = logs.find(row => row.duration === '28d');
+  assert.equal(log.reason, normalized); assert.match(formatAdminLog(log), /28일 차단했습니다/);
+  assert.ok(formatAdminLog(log).includes(normalized));
+  noIdentity(logs);
+});
+
+test('invalid periods and reasons cause no mutation, and a 500-character Korean reason fits the bounded body', async t => {
+  const f = await fixture(t), post = await f.create(), path = `posts/${post.id}/block`;
+  for (const duration of ['0d', '-1d', '1.5d', '01d', '1e2d', '36501d', '999999999999d', 3, null, {}, 'days', 'permanent ']) {
+    assert.equal((await f.block('posts', post.id, duration)).status, 400);
+  }
+  for (const reason of [undefined, null, 123, {}, [], '', ' \r\n\t ', 'x'.repeat(501), 'bad\u0000text', 'bad\u007ftext']) {
+    assert.equal((await f.block('posts', post.id, '3d', reason === undefined ? null : reason)).status, 400);
+  }
+  assert.equal((await f.admin(path, { method: 'POST', body: { duration: '3d' } })).status, 400);
+  assert.equal((await f.admin(path, { method: 'POST', body: { duration: '3d', reason: '사유', expiresAt: null } })).status, 400);
+  assert.equal((await f.admin(path, { method: 'POST', body: 'x'.repeat(4097) })).status, 413);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM user_blocks').get().n, 0);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM user_block_events').get().n, 0);
+  assert.equal((await f.block('posts', post.id, '3d', '가'.repeat(500))).status, 200);
+  assert.equal(f.env.DB.sqlite.prepare('SELECT reason FROM user_blocks').get().reason.length, 500);
+});
+
+test('custom-period migration preserves exact block state and immutable event contents with unknown historical reasons', t => {
+  const db = memoryD1(false, false); t.after(() => db.sqlite.close());
+  db.sqlite.exec(readFileSync(new URL('./fixtures/content-before-user-blocks.sql', import.meta.url), 'utf8'));
+  for (const name of ['0003_user_blocks.sql', '0004_cookie_user_blocks.sql']) {
+    db.sqlite.exec(readFileSync(new URL('../cloudflare/migrations/' + name, import.meta.url), 'utf8'));
+  }
+  for (const [i, duration, expiration] of [[1, '1d', NOW - 1], [2, '7d', NOW + 7 * DAY], [3, 'permanent', null]]) {
+    db.sqlite.prepare('INSERT INTO user_blocks VALUES (?,?,?,?,?,?,?,?,?)').run('cookie-author:v1:' + String(i).repeat(64),
+      crypto.randomUUID(), duration, expiration, 'teacher7', 'post', crypto.randomUUID(), 'nickname', new Date(NOW).toISOString());
+  }
+  const blocks = db.sqlite.prepare('SELECT * FROM user_blocks ORDER BY id').all();
+  const events = db.sqlite.prepare('SELECT * FROM user_block_events ORDER BY id').all();
+  db.sqlite.exec(readFileSync(new URL('../cloudflare/migrations/0005_custom_block_periods.sql', import.meta.url), 'utf8'));
+  assert.deepEqual(db.sqlite.prepare('SELECT * FROM user_blocks ORDER BY id').all().map(({ reason, ...row }) => ({ ...row })), blocks.map(row => ({ ...row })));
+  assert.deepEqual(db.sqlite.prepare('SELECT * FROM user_block_events ORDER BY id').all().map(({ reason, ...row }) => ({ ...row })), events.map(row => ({ ...row })));
+  assert.ok(db.sqlite.prepare('SELECT reason FROM user_blocks UNION ALL SELECT reason FROM user_block_events').all().every(row => row.reason === null));
+  assert.match(formatAdminLog({ eventType: 'block', duration: '7d' }), /사유: 기록 없음/);
+  for (const sql of ['DELETE FROM user_block_events', "UPDATE user_block_events SET reason='overwrite'",
+    'INSERT OR REPLACE INTO user_block_events SELECT * FROM user_block_events LIMIT 1']) assert.throws(() => db.sqlite.exec(sql));
+  const newId = crypto.randomUUID();
+  db.sqlite.prepare(`INSERT INTO user_blocks (token,id,duration,expires_at,actor_id,target_type,target_id,target_text,created_at,reason)
+    VALUES (?,?,'28d',?,'teacher7','post','target','nickname',?,'추가 사유')`)
+    .run('cookie-author:v1:' + 'a'.repeat(64), newId, NOW + 28 * DAY, new Date(NOW).toISOString());
+  assert.equal(db.sqlite.prepare('SELECT reason FROM user_block_events WHERE id=?').get(newId).reason, '추가 사유');
+  for (const duration of ['0d', '01d', '36501d', '1.5d', 'abc']) {
+    assert.throws(() => db.sqlite.prepare('UPDATE user_blocks SET duration=? WHERE id=?').run(duration, newId));
+  }
+  assert.equal(db.sqlite.prepare('PRAGMA quick_check').get().quick_check, 'ok');
+  assert.deepEqual(db.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
 });
