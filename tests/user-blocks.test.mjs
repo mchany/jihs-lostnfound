@@ -11,7 +11,7 @@ import { requestAuthorToken } from '../functions/_shared/user-blocks.js';
 import { passwordCookie } from './password-identity-fixture.mjs';
 import { handleAnonymousIdentity, readAnonymousIdentity } from '../server/anonymous-identity.js';
 import { parseSetCookie } from 'cookie';
-import { formatAdminLog } from '../public/js/admin-log-format.js';
+import { formatAdminLog, formatLogTime } from '../public/js/admin-log-format.js';
 import { onRequest as blockedListRoute } from '../functions/api/admin/blocks/index.js';
 import { onRequest as unblockRoute } from '../functions/api/admin/blocks/[[path]].js';
 
@@ -126,7 +126,8 @@ for (const [duration, offset] of [['1d', DAY], ['7d', 7 * DAY], ['28d', 28 * DAY
         const response = await f.access(path, { method, headers: { 'CF-Connecting-IP': '203.0.113.1', 'X-Forwarded-For': '203.0.113.2',
           'X-Report-Client': crypto.randomUUID() } }, () => { calls++; return new Response('bypass'); });
         assert.equal(response.status, 403, path);
-        assert.equal(await response.text(), method === 'HEAD' ? '' : '403 Forbidden');
+        const text = await response.text();
+        if (method === 'HEAD') assert.equal(text, ''); else assert.ok(text.length > 0);
         for (const header of ['cache-control', 'cdn-cache-control', 'cloudflare-cdn-cache-control']) assert.equal(response.headers.get(header), 'no-store');
       }
     }
@@ -609,4 +610,82 @@ test('custom-period migration preserves exact block state and immutable event co
   }
   assert.equal(db.sqlite.prepare('PRAGMA quick_check').get().quick_check, 'ok');
   assert.deepEqual(db.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('blocked navigation shows its duration, KST expiry and safely escaped multiline reason without loading assets', async t => {
+  const f = await fixture(t), post = await f.create();
+  const reason = '반복 도배\n<script>alert("test")</script> & <img src=x onerror=alert(1)>';
+  assert.equal((await f.block('posts', post.id, '28d', reason)).status, 200);
+  for (const path of ['/', '/detail.html?id=' + post.id, '/staff728419', '/unknown']) {
+    const response = await f.access(path, { headers: { Accept: 'text/html', 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate' } },
+      () => { throw new Error('Blocked navigation reached an asset handler'); });
+    assert.equal(response.status, 403); assert.match(response.headers.get('Content-Type'), /^text\/html/);
+    const html = await response.text();
+    assert.ok(html.includes('중일분실물DB') && html.includes('사이트 이용이 제한되었어요'));
+    assert.ok(html.includes('28일') && html.includes(formatLogTime(new Date(NOW + 28 * DAY).toISOString())) && html.includes('한국 시간'));
+    assert.ok(html.includes('반복 도배\n&lt;script&gt;alert(&quot;test&quot;)&lt;/script&gt; &amp; &lt;img'));
+    assert.ok(!/<script\b|<img\b|<link\b|<iframe\b/i.test(html));
+    assert.ok(html.includes('white-space:pre-wrap') && html.includes('overflow-wrap:anywhere') && html.includes('href="/"'));
+    const nonce = /<style nonce="([a-f0-9]{32})">/.exec(html)?.[1]; assert.ok(nonce);
+    const csp = response.headers.get('Content-Security-Policy');
+    assert.ok(csp.includes(`style-src 'nonce-${nonce}'`) && csp.includes("default-src 'none'") && csp.includes("frame-ancestors 'none'"));
+    assert.ok(!csp.includes('unsafe-inline'));
+    assert.equal(response.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(response.headers.get('Referrer-Policy'), 'no-referrer');
+    assert.equal(response.headers.get('X-Robots-Tag'), 'noindex, noarchive');
+    assert.equal(response.headers.get('Set-Cookie'), null); assert.equal(response.headers.get('Location'), null);
+    noIdentity(html); assert.ok(!html.includes(post.id));
+  }
+  const fallback = await f.access('/'); assert.match(fallback.headers.get('Content-Type'), /^text\/html/);
+});
+
+test('permanent and historical blocks explain the absence of expiry and reason without inventing an end date', async t => {
+  const f = await fixture(t), post = await f.create();
+  assert.equal((await f.block('posts', post.id, 'permanent', '지속적인 악용')).status, 200);
+  let response = await f.access('/', { headers: { Accept: 'text/html' } });
+  let html = await response.text();
+  assert.ok(html.includes('영구') && html.includes('해제 예정 없음') && html.includes('지속적인 악용'));
+  assert.ok(html.includes('관리자가 차단을 해제하면 다시 이용할 수 있어요.'));
+  f.env.DB.sqlite.prepare('UPDATE user_blocks SET id=?,reason=NULL').run(crypto.randomUUID());
+  response = await f.access('/'); html = await response.text();
+  assert.ok(html.includes('차단 사유가 기록되지 않았습니다.'));
+  assert.ok(!html.includes('null') && !html.includes('undefined'));
+});
+
+test('blocked APIs return only the current cookie block as structured errors, including identity preparation', async t => {
+  const f = await fixture(t), post = await f.create();
+  assert.equal((await f.block('posts', post.id, '3d', '반복 신고 악용')).status, 200);
+  for (const path of ['/api/posts', '/api/identity', '/api/admin/posts']) {
+    for (const method of ['GET', 'POST', 'OPTIONS']) {
+      const response = await f.access(path, { method, headers: { Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate' } },
+        () => { throw new Error('Blocked API continued'); });
+      assert.equal(response.status, 403); assert.match(response.headers.get('Content-Type'), /^application\/json/);
+      const body = await response.json();
+      assert.equal(body.code, 'USER_BLOCKED');
+      assert.deepEqual(body.block, { duration: '3d', expiresAt: new Date(NOW + 3 * DAY).toISOString(), reason: '반복 신고 악용' });
+      assert.ok(body.error.includes('3일') && body.error.includes('반복 신고 악용'));
+      noIdentity(body); assert.ok(!JSON.stringify(body).includes(post.id));
+      assert.equal(response.headers.get('Set-Cookie'), null);
+      assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
+    }
+  }
+  const head = await f.access('/api/posts', { method: 'HEAD' });
+  assert.equal(head.status, 403); assert.equal(await head.text(), '');
+  assert.equal((await f.access('/', { client: B })).status, 200);
+});
+
+test('blocked asset requests stay nonexecutable 403s and long reasons wrap without external requests', async t => {
+  const f = await fixture(t), post = await f.create();
+  assert.equal((await f.block('posts', post.id, '7d', '가'.repeat(500))).status, 200);
+  for (const [path, destination] of [['/js/app.js', 'script'], ['/css/admin.css', 'style'], ['/uploads/test.png', 'image']]) {
+    const response = await f.access(path, { headers: { 'Sec-Fetch-Dest': destination, Accept: 'text/html' } });
+    assert.equal(response.status, 403); assert.equal(await response.text(), '403 Forbidden');
+    assert.match(response.headers.get('Content-Type'), /^text\/plain/);
+    assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
+  }
+  const page = await f.access('/', { headers: { Accept: 'text/html' } });
+  assert.ok((await page.text()).includes('가'.repeat(500)));
+  const head = await f.access('/', { method: 'HEAD', headers: { Accept: 'text/html' } });
+  assert.equal(head.status, 403); assert.match(head.headers.get('Content-Type'), /^text\/html/);
+  assert.equal(await head.text(), '');
 });
