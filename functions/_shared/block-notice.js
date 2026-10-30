@@ -42,7 +42,7 @@ export function blockedResponse(request, blocked) {
   headers['Content-Type'] = 'text/html; charset=utf-8';
   return new Response(`<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark"><title>이용 제한 안내 · 중일분실물DB</title>
+<meta name="color-scheme" content="light dark"><title>이용 제한 안내 · 중일분실물찾기</title>
 <style nonce="${nonce}">
 *{box-sizing:border-box}body{margin:0;background:#f3f5fa;color:#1d263b;font:16px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif}
 .shell{max-width:680px;margin:auto;padding:40px 20px 56px}.brand{margin:0 0 36px;font-size:18px;font-weight:750;color:#154a9e}
@@ -53,7 +53,7 @@ dt{color:#52617a}dd{margin:0;font-weight:650;overflow-wrap:anywhere}.reason{marg
 .hint{font-size:14px;margin:24px 0 20px}.button{display:inline-block;background:#154a9e;color:#fff;text-decoration:none;padding:10px 20px;border-radius:9px;font-weight:650;min-height:44px}
 .button:focus-visible{outline:3px solid #538deb;outline-offset:3px}@media(max-width:480px){.shell{padding:24px 16px}main{padding:26px 22px}.brand{margin-bottom:24px}dl{grid-template-columns:1fr;gap:4px}dd+dt{margin-top:12px}}
 @media(prefers-color-scheme:dark){body{background:#141b29;color:#eef2f9}main{background:#1c2535;border-color:#40506a}.brand{color:#95c0ff}.intro,.hint,.label,dt{color:#b5c2d9}dl{border-color:#40506a}.reason{background:#141b29}.button{background:#95c0ff;color:#142b4e}}
-</style></head><body><div class="shell"><header><p class="brand">중일분실물DB</p></header>
+</style></head><body><div class="shell"><header><p class="brand">중일분실물찾기</p></header>
 <main><p class="label">이용 제한 안내</p><h1>사이트 이용이 제한되었어요</h1>
 <p class="intro">관리자에 의해 사이트 이용이 제한된 상태예요.<br>아래에서 차단 기간과 사유를 확인해 주세요.</p>
 <dl><dt>차단 기간</dt><dd>${escapeHtml(duration)}</dd><dt>해제 예정</dt><dd>${escapeHtml(expiry)}</dd></dl>

@@ -306,4 +306,4 @@ const server = http.createServer((req, res) => {
   });
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log(`중일분실물DB is running at http://localhost:${PORT}`));
+server.listen(PORT, '0.0.0.0', () => console.log(`중일분실물찾기 is running at http://localhost:${PORT}`));

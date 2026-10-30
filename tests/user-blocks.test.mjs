@@ -621,7 +621,7 @@ test('blocked navigation shows its duration, KST expiry and safely escaped multi
       () => { throw new Error('Blocked navigation reached an asset handler'); });
     assert.equal(response.status, 403); assert.match(response.headers.get('Content-Type'), /^text\/html/);
     const html = await response.text();
-    assert.ok(html.includes('중일분실물DB') && html.includes('사이트 이용이 제한되었어요'));
+    assert.ok(html.includes('중일분실물찾기') && html.includes('사이트 이용이 제한되었어요'));
     assert.ok(html.includes('28일') && html.includes(formatLogTime(new Date(NOW + 28 * DAY).toISOString())) && html.includes('한국 시간'));
     assert.ok(html.includes('반복 도배\n&lt;script&gt;alert(&quot;test&quot;)&lt;/script&gt; &amp; &lt;img'));
     assert.ok(!/<script\b|<img\b|<link\b|<iframe\b/i.test(html));

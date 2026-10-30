@@ -120,7 +120,7 @@ $('#commentManageForm').addEventListener('submit', async event => {
 
 function renderPost(post) {
   currentPost = post;
-  document.title = post.item + ' | 중일분실물DB';
+  document.title = post.item + ' | 중일분실물찾기';
   $('#detailBoard').textContent = boardName(post.type);
   $('#detailDate').textContent = formatDate(post.createdAt);
   $('#detailItem').textContent = post.item;
