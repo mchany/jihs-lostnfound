@@ -1,0 +1,73 @@
+# Reviewed false positives only. Do not exclude tests/ or disable generic rules.
+# See docs/betterleaks-exceptions.md for evidence and maintenance rules.
+title = "jihs-lostnfound reviewed test fixtures"
+
+# A match is ignored only when rule ID, exact value, and exact path all agree.
+# Global filters are additive; upstream filters and all default rules remain intact.
+filter = '''
+(
+  finding["rule_id"] == "generic-password"
+  && finding["secret"] == "test-password"
+  && matchesAny(attributes["path"], [
+    `^(?:\./)?tests/admin-moderation\.test\.mjs$`,
+    `^(?:\./)?tests/public-api\.test\.mjs$`,
+    `^(?:\./)?tests/reports\.test\.mjs$`,
+    `^(?:\./)?tests/turnstile-local\.test\.mjs$`,
+    `^(?:\./)?tests/turnstile-ui\.test\.mjs$`,
+    `^(?:\./)?tests/turnstile\.test\.mjs$`,
+    `^(?:\./)?tests/user-blocks\.test\.mjs$`,
+  ])
+)
+|| (
+  finding["rule_id"] == "generic-api-key"
+  && finding["secret"] == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+  && matchesAny(attributes["path"], [
+    `^(?:\./)?tests/admin-accounts\.test\.mjs$`,
+    `^(?:\./)?tests/admin-activity\.test\.mjs$`,
+    `^(?:\./)?tests/admin-moderation\.test\.mjs$`,
+    `^(?:\./)?tests/admin\.test\.mjs$`,
+    `^(?:\./)?tests/reports\.test\.mjs$`,
+    `^(?:\./)?tests/user-blocks\.test\.mjs$`,
+  ])
+)
+|| (
+  finding["rule_id"] == "generic-password"
+  && finding["secret"] == "wrong"
+  && matchesAny(attributes["path"], [
+    `^(?:\./)?tests/admin-moderation\.test\.mjs$`,
+    `^(?:\./)?tests/password-attempts\.test\.mjs$`,
+  ])
+)
+|| (
+  finding["rule_id"] == "generic-password"
+  && finding["secret"] == "unit-test-password-phrase"
+  && matchesAny(attributes["path"], [
+    `^(?:\./)?tests/admin-accounts\.test\.mjs$`,
+    `^(?:\./)?tests/admin-activity\.test\.mjs$`,
+  ])
+)
+|| (
+  finding["rule_id"] == "generic-password"
+  && finding["secret"] == "invalid-password-input"
+  && matchesAny(attributes["path"], [
+    `^(?:\./)?functions/_shared/admin-password\.js$`,
+  ])
+)
+|| (
+  finding["rule_id"] == "generic-password"
+  && finding["secret"] == "ui-test-password-phrase"
+  && matchesAny(attributes["path"], [
+    `^(?:\./)?tests/admin-auth-ui\.test\.mjs$`,
+  ])
+)
+|| (
+  finding["rule_id"] == "generic-password"
+  && finding["secret"] == "wrong-password-phrase"
+  && matchesAny(attributes["path"], [
+    `^(?:\./)?tests/admin-accounts\.test\.mjs$`,
+  ])
+)
+'''
+
+[extend]
+useDefault = true

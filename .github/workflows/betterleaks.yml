@@ -29,6 +29,9 @@ jobs:
         run: |
           docker pull ghcr.io/betterleaks/betterleaks:v2.0.0-rc.4
 
+      - name: Verify exception boundaries
+        run: node scripts/check-betterleaks-exceptions.mjs
+
       - name: Scan current files
         if: github.event_name != 'workflow_dispatch'
         run: |
@@ -37,7 +40,7 @@ jobs:
             --mount type=bind,source="$GITHUB_WORKSPACE",target=/repo,readonly \
             --workdir /repo \
             ghcr.io/betterleaks/betterleaks:v2.0.0-rc.4 \
-            fs . --redact
+            fs . --redact --config .betterleaks.toml
 
       - name: Scan full Git history
         if: github.event_name == 'workflow_dispatch'
@@ -47,4 +50,4 @@ jobs:
             --mount type=bind,source="$GITHUB_WORKSPACE",target=/repo,readonly \
             --workdir /repo \
             ghcr.io/betterleaks/betterleaks:v2.0.0-rc.4 \
-            git . --redact --include=merges
+            git . --redact --include=merges --config .betterleaks.toml
