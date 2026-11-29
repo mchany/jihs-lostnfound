@@ -1,9 +1,11 @@
-# 중일분실물찾기
+<p align="center">
+  <img src="public/school-emblem-dark.png" width="100" />
+<p/>
 
-![Student Project](https://img.shields.io/badge/STUDENT-PROJECT-0ea5e9?style=for-the-badge&logo=bookstack&logoColor=white)
-[![Live Demo](https://img.shields.io/badge/LIVE_DEMO-ONLINE-2ea043?style=for-the-badge&logo=googlechrome&logoColor=white)](https://jungil-losts.info)
+# <p align="center">중일분실물찾기<p/>
+<p align="center">중일고등학교 교내 분실물 및 습득물 찾기 게시판<p/>
 
-중일고에서 잃어버린 물건을 찾고, 주운 물건의 주인에게 소식을 전하는 게시판입니다.
+<p align="center"><img alt="Static Badge" src="https://img.shields.io/badge/jungil--losts.info-badge?style=for-the-badge&logo=cloudflare&logoColor=f38020&label=live%20page&color=f38020&link=https%3A%2F%2Fjungil-losts.info"><p/>
 
 ## 물건을 잃어버린 경우
 
@@ -103,7 +105,7 @@
 
 ## 라이선스 및 이미지 출처
 
-소스 코드는 별도 표시가 없는 한 MIT 라이선스를 따릅니다. 학교 로고와 이미지는 각 권리자의 이용 조건을 따릅니다.
+© 2026 mchany. All rights reserved. 학교 로고와 이미지는 각 권리자의 이용 조건을 따릅니다.
 
 - [`school-emblem.png`](public/school-emblem.png)는 [중일고등학교](https://jungilhs.djsch.kr)의 교표입니다.
 - [`school-emblem-dark.png`](public/school-emblem-dark.png)와 [`thumbnail.png`](public/thumbnail.png)는 해당 교표를 바탕으로 제작했습니다.
