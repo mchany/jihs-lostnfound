@@ -1,10 +1,27 @@
 import { primaryDatabase, requestAuthorToken } from './_shared/user-blocks.js';
 import { blockedResponse } from './_shared/block-notice.js';
 
+const PUBLIC_HTML_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' https://challenges.cloudflare.com",
+  "style-src 'self'",
+  "img-src 'self' blob: data:",
+  "connect-src 'self'",
+  'frame-src https://challenges.cloudflare.com',
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'self'"
+].join('; ');
+
 function noStore(response, method) {
   const headers = new Headers(response.headers);
   for (const name of ['Cache-Control', 'CDN-Cache-Control', 'Cloudflare-CDN-Cache-Control']) headers.set(name, 'no-store');
   headers.set('X-Content-Type-Options', 'nosniff');
+  if (headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() === 'text/html') {
+    if (!headers.has('Content-Security-Policy')) headers.set('Content-Security-Policy', PUBLIC_HTML_POLICY);
+    if (!headers.has('X-Frame-Options')) headers.set('X-Frame-Options', 'DENY');
+  }
   return new Response(method === 'HEAD' ? null : response.body, { status: response.status, statusText: response.statusText, headers });
 }
 

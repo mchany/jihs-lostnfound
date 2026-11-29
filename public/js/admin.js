@@ -311,6 +311,9 @@ function renderReport(report) {
   if (report.hidden) actions.append(operationButton('숨김 복구', '', () => {
     if (window.confirm(`“${target.label}”을 복구할까요? 신고 횟수도 초기화돼요.`)) void perform(target, 'unhide');
   }));
+  else actions.append(operationButton('숨기기', '', () => {
+    if (window.confirm(`“${target.label}”을 숨길까요?`)) void perform(target, 'hide');
+  }));
   actions.append(operationButton('영구 삭제', 'danger', () => openForce(target)));
   card.append(actions); $('reportList').append(card);
 }

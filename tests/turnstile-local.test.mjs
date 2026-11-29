@@ -10,7 +10,7 @@ import { checkContentPassword, memoryPasswordAttemptStore } from '../server/pass
 
 test('local Node handlers enforce action/host/token verification on all three new surfaces before storage', async () => {
   const source = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
-  const security = source.slice(source.indexOf('async function checkPassword'), source.indexOf('function serveStatic'));
+  const security = source.slice(source.indexOf('async function checkPassword'), source.indexOf('async function serveStatic'));
   const route = source.slice(source.indexOf('async function route'), source.indexOf('const server = http.createServer'));
   const credentials = await hashPassword('test-password');
   const post = { id: crypto.randomUUID(), ...credentials };

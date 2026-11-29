@@ -113,7 +113,7 @@ function readBody(req) {
   });
 }
 
-function serveStatic(res, pathname) {
+async function serveStatic(res, pathname) {
   let decoded;
   try { decoded = decodeURIComponent(pathname); }
   catch { res.writeHead(400).end(); return; }
@@ -125,6 +125,9 @@ function serveStatic(res, pathname) {
   const isScript = /^js\/[a-z\d-]+\.js$/i.test(relative);
   const isUpload = /^uploads\/[a-f\d-]+\.(?:jpg|png|webp|gif)$/i.test(relative);
   if (!isPublicFile && !isScript && !isUpload && !isFont) { res.writeHead(404).end('Not found'); return; }
+  if (isUpload && !(await getPosts()).some(post => !post.hidden && post.photo === decoded)) {
+    return fail(res, 404, '사진을 찾을 수 없어요.');
+  }
 
   const staticRoot = isUpload ? ROOT : PUBLIC_ROOT;
   const target = path.resolve(staticRoot, relative);
@@ -148,7 +151,7 @@ function serveStatic(res, pathname) {
   res.writeHead(200, {
     'Content-Type': types[path.extname(target).toLowerCase()] || 'application/octet-stream',
     'X-Content-Type-Options': 'nosniff',
-    'Cache-Control': target.endsWith('.html') ? 'no-cache' : 'public, max-age=3600',
+    'Cache-Control': isUpload ? 'no-store' : target.endsWith('.html') ? 'no-cache' : 'public, max-age=3600',
     ...adminHeaders
   });
   fs.createReadStream(target).pipe(res);
@@ -164,9 +167,6 @@ async function route(req, res) {
       { ANONYMOUS_ID_SECRET: process.env.ANONYMOUS_ID_SECRET }, { localDevelopment: true });
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(req.method === 'HEAD' ? undefined : await response.text()); return;
-  }
-  if (pathname.startsWith('/uploads/')) {
-    if ((await getPosts()).some(post => post.hidden && post.photo === pathname)) return fail(res, 404, '사진을 찾을 수 없어요.');
   }
   const report = /^\/api\/posts\/([0-9a-f-]+)(?:\/comments\/([0-9a-f-]+))?\/report$/i.exec(pathname);
   if (report) {
@@ -291,7 +291,7 @@ async function route(req, res) {
 
   if (pathname.startsWith('/api/')) return fail(res, 404, '요청한 경로를 찾을 수 없어요.');
   if (req.method !== 'GET') { res.writeHead(405).end('Method not allowed'); return; }
-  serveStatic(res, pathname);
+  return serveStatic(res, pathname);
 }
 
 function cryptoRandomId() { return crypto.randomUUID(); }
@@ -306,4 +306,4 @@ const server = http.createServer((req, res) => {
   });
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log(`중일분실물찾기 is running at http://localhost:${PORT}`));
+server.listen(PORT, '127.0.0.1', () => console.log(`중일분실물찾기 is running at http://localhost:${PORT}`));

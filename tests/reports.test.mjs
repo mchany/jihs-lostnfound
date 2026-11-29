@@ -55,7 +55,7 @@ async function fixture(t) {
   return { env, seed, pub, report, admin, adminRequest, getRow, cookies, deletedImages };
 }
 
-test('three distinct signed cookies on one IP hide a post atomically; duplicate reports never increment it', async t => {
+test('reports enter the review queue without hiding a post; duplicates never increment it', async t => {
   const f = await fixture(t), { postId } = f.seed();
   const first = await f.report(postId);
   assert.equal(first.status, 201);
@@ -67,22 +67,25 @@ test('three distinct signed cookies on one IP hide a post atomically; duplicate 
   assert.equal(f.getRow(postId).hidden, 0);
   assert.equal((await f.report(postId, null, 2)).status, 201);
   const row = f.getRow(postId);
-  assert.equal(row.report_count, 3); assert.equal(row.hidden, 1); assert.equal(row.report_hidden, 1);
-  assert.equal(row.hidden_at, new Date(NOW).toISOString());
-  assert.equal((await f.report(postId, null, 3)).status, 404);
-  assert.equal((await f.pub(`/api/posts/${postId}`)).status, 404);
-  assert.deepEqual((await (await f.pub('/api/posts')).json()).posts, []);
+  assert.equal(row.report_count, 3); assert.equal(row.hidden, 0); assert.equal(row.report_hidden, 0);
+  assert.equal(row.hidden_at, null);
+  assert.equal((await f.pub(`/api/posts/${postId}`)).status, 200);
+  const { reports } = await (await f.admin('reports')).json();
+  assert.equal(reports.find(report => report.id === postId).reportCount, 3);
   const stored = JSON.stringify(f.env.DB.sqlite.prepare('SELECT * FROM content_reports').all());
   for (const secret of ['192.0.2.8', ...f.cookies, f.env.PASSWORD_PEPPER]) assert.ok(!stored.includes(secret));
 });
 
-test('comment reports hide only the comment and remove it from detail and list counts', async t => {
+test('comment reports leave it visible until a moderator hides it', async t => {
   const f = await fixture(t), { postId, commentId } = f.seed(), other = f.seed();
   assert.equal((await f.report(other.postId, commentId)).status, 404);
   for (let i = 0; i < 3; i++) assert.equal((await f.report(postId, commentId, i)).status, 201);
   assert.equal(f.getRow(commentId, true).report_count, 3);
-  assert.equal(f.getRow(commentId, true).hidden, 1);
+  assert.equal(f.getRow(commentId, true).hidden, 0);
   assert.equal(f.getRow(postId).hidden, 0);
+  const visible = await (await f.pub(`/api/posts/${postId}`)).json();
+  assert.equal(visible.post.commentCount, 1);
+  assert.equal((await f.admin(`comments/${commentId}/hide`, 'POST')).status, 200);
   const detail = await (await f.pub(`/api/posts/${postId}`)).json();
   assert.deepEqual(detail.post.comments, []); assert.equal(detail.post.commentCount, 0);
   assert.equal((await (await f.pub('/api/posts')).json()).posts.find(p => p.id === postId).commentCount, 0);
@@ -237,7 +240,7 @@ test('legacy HMAC reports and counts survive; legacy IP quotas are ignored and o
   assert.equal(f.env.DB.sqlite.prepare('SELECT COUNT(*) AS n FROM rate_limits WHERE key = ?').get('report:' + 'b'.repeat(64)).n, 0);
   assert.equal(f.env.DB.sqlite.prepare('SELECT count FROM rate_limits WHERE key = ?').get('report:' + 'a'.repeat(64)).count, 999);
   for (const key of ['public-password:cookie:v1:keep', 'admin:keep', 'report:keep']) assert.equal(f.env.DB.sqlite.prepare('SELECT count FROM rate_limits WHERE key = ?').get(key).count, 8);
-  assert.equal((await f.report(postId, null, 1)).status, 201); assert.equal(f.getRow(postId).hidden, 1);
+  assert.equal((await f.report(postId, null, 1)).status, 201); assert.equal(f.getRow(postId).hidden, 0);
 });
 
 test('report quota cleanup is bounded and cookie digests separate targets while sharing one browser quota', async t => {
@@ -289,6 +292,9 @@ test('review queue authenticates, filters, paginates tied dates and never expose
 test('dismissal restores auto-hidden content, preserves manual hiding and records an immutable review log', async t => {
   const f = await fixture(t), { postId, commentId } = f.seed();
   for (let i = 0; i < 3; i++) { await f.report(postId, commentId, i); await f.report(postId, null, i); }
+  const timestamp = new Date(NOW).toISOString();
+  f.env.DB.sqlite.prepare('UPDATE posts SET hidden = 1, report_hidden = 1, hidden_at = ? WHERE id = ?').run(timestamp, postId);
+  f.env.DB.sqlite.prepare('UPDATE post_comments SET hidden = 1, report_hidden = 1, hidden_at = ? WHERE id = ?').run(timestamp, commentId);
   assert.equal((await f.admin(`posts/${postId}/dismiss-reports`, 'POST')).status, 200);
   assert.equal(f.getRow(postId).report_count, 0); assert.equal(f.getRow(postId).hidden, 0);
   assert.equal(f.getRow(commentId, true).hidden, 1);

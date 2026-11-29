@@ -79,6 +79,19 @@ test('hiding a selected post before the deletion batch preserves both the post a
   assert.equal(DB.sqlite.prepare('SELECT COUNT(*) AS n FROM post_image_cleanup_queue').get().n, 0);
 });
 
+test('cleanup removes an expired public post and its generated image', async t => {
+  const { DB, IMAGES, deleted } = fixture(t);
+  const key = '12345678-abcd-4000-8000-123456789abc.webp';
+  post(DB, 'expired-with-photo', { photo: `/uploads/${key}` });
+
+  const counts = await cleanupExpiredResolvedPosts(DB, IMAGES, NOW);
+  assert.equal(counts.postsDeleted, 1);
+  assert.equal(counts.imagesDeleted, 1);
+  assert.equal(counts.skippedInvalidPhoto, 0);
+  assert.deepEqual(deleted, [key]);
+  assert.ok(!exists(DB, 'posts', 'expired-with-photo'));
+});
+
 test('restoring an old resolved post makes it eligible for the next scheduled cleanup', async t => {
   const { DB, IMAGES } = fixture(t);
   post(DB, 'restore', { hidden: 1 });
@@ -113,6 +126,24 @@ test('failed orphan image deletion remains queued for retry', async t => {
   assert.equal(counts.imagesDeleted, 0);
   assert.equal(counts.pendingImages, 1);
   assert.equal(DB.sqlite.prepare('SELECT COUNT(*) AS n FROM post_image_cleanup_queue').get().n, 1);
+});
+
+test('replacing an image queues the detached file until successful cleanup', async t => {
+  const { DB, IMAGES, deleted } = fixture(t);
+  const oldKey = '12345678-abcd-4000-8000-123456789abc.webp';
+  const newKey = '12345678-abcd-4000-8000-123456789def.webp';
+  post(DB, 'photo-change', { resolved: 0, photo: `/uploads/${oldKey}` });
+  DB.sqlite.prepare('UPDATE posts SET photo = ? WHERE id = ?').run(`/uploads/${newKey}`, 'photo-change');
+  const queue = () => DB.sqlite.prepare('SELECT photo FROM photo_cleanup_queue').all().map(row => row.photo);
+  assert.deepEqual(queue(), [`/uploads/${oldKey}`]);
+  const deletion = t.mock.method(IMAGES, 'delete', async () => { throw new Error('Fixture cleanup failure'); });
+  assert.equal((await cleanupExpiredResolvedPosts(DB, IMAGES, NOW)).pendingImages, 1);
+  assert.deepEqual(queue(), [`/uploads/${oldKey}`]);
+  deletion.mock.restore();
+  assert.equal((await cleanupExpiredResolvedPosts(DB, IMAGES, NOW)).imagesDeleted, 1);
+  assert.deepEqual(deleted, [oldKey]);
+  assert.deepEqual(queue(), []);
+  assert.ok(exists(DB, 'posts', 'photo-change'));
 });
 
 test('a schema missing hidden fails closed before any schema or user data write', async t => {

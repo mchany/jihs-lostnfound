@@ -10,7 +10,7 @@ import { copyIdentitySupport } from './identity-fixture.mjs';
 import { parseSetCookie } from 'cookie';
 import { IDENTITY_SECRET } from './password-identity-fixture.mjs';
 
-test('local reports use signed cookies independently on one IP, persist across restarts and still hide at three reports', { timeout: 15000 }, async t => {
+test('local reports persist across restarts and leave reported content visible', { timeout: 15000 }, async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'jihs-report-test-'));
   let child;
   t.after(async () => {
@@ -70,11 +70,11 @@ test('local reports use signed cookies independently on one IP, persist across r
     assert.equal(response.status, 409); assert.equal((await response.json()).error, '이미 신고한 게시글입니다.');
   }
   for (let i = 1; i < 3; i++) assert.equal((await report(commentId, i)).status, 201);
-  const commentsHidden = await (await fetch(origin + '/api/posts/' + postId)).json();
-  assert.equal(commentsHidden.post.commentCount, 0); assert.deepEqual(commentsHidden.post.comments, []);
+  const detailAfterReports = await (await fetch(origin + '/api/posts/' + postId)).json();
+  assert.equal(detailAfterReports.post.commentCount, 1);
   for (let i = 1; i < 3; i++) assert.equal((await report(null, i)).status, 201);
-  assert.equal((await fetch(origin + '/api/posts/' + postId)).status, 404);
-  assert.deepEqual((await (await fetch(origin + '/api/posts')).json()).posts, []);
+  assert.equal((await fetch(origin + '/api/posts/' + postId)).status, 200);
+  assert.equal((await (await fetch(origin + '/api/posts')).json()).posts.length, 1);
   const missing = await fetch(origin + `/api/posts/${postId}/report`, { method: 'POST', headers: { Origin: origin } });
   assert.equal(missing.status, 428); assert.equal((await missing.json()).code, 'ANONYMOUS_ID_REQUIRED');
 });

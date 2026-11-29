@@ -47,7 +47,7 @@
 2. D1 `jungil-lost-and-found`와 비공개 R2 버킷 `jungil-lost-and-found-images`를 준비합니다. 사진은 Pages Function이 `/uploads/` 경로에서 제공합니다.
 3. Pages의 **Settings → Functions → Bindings** 또는 [`wrangler.toml`](wrangler.toml)에서 D1을 `DB`, R2를 `IMAGES`로 연결합니다. 관리자 기능을 활성화할 때는 별도 D1 `jihs-lostnfound-admin`을 **Production의 `ADMIN_DB`**로 연결합니다. Production 바인딩을 재정의할 때도 `DB`와 `IMAGES`를 함께 지정합니다.
 4. **Settings → Variables and Secrets**에서 아래 설정을 등록합니다. 관리자 시크릿은 Production에만 등록합니다. 새 DB 초기화 또는 기존 DB 마이그레이션을 완료한 뒤 코드를 배포합니다.
-5. 빌드 로그에서 `otplib` 설치와 Functions 번들 성공을 확인합니다. 의존성 설치가 생략되면 빌드 설정을 확인하고 필요에 따라 빌드 명령에 `npm ci`를 지정합니다. 배포된 `*.pages.dev` 주소에서 목록·상세·사진 조회를 확인합니다. Preview가 운영 D1이나 R2를 공유할 경우 읽기 전용으로 검증합니다. [릴리스 검증 절차](docs/admin-stage5.md)
+5. 빌드 로그에서 `otplib` 설치와 Functions 번들 성공을 확인합니다. 의존성 설치가 생략되면 빌드 설정을 확인하고 필요에 따라 빌드 명령에 `npm ci`를 지정합니다. 운영 주소에서 목록·상세·사진 조회를 확인합니다. Preview에서 API를 검증할 때는 운영과 분리된 D1·R2를 연결하고 Cloudflare Access로 접근을 제한합니다. [릴리스 검증 절차](docs/admin-stage5.md)
 
 #### 환경 변수와 바인딩
 
@@ -71,6 +71,7 @@
 - **새 DB**는 공개용 [`cloudflare/schema.sql`](cloudflare/schema.sql)과 관리자용 [`cloudflare/admin/schema.sql`](cloudflare/admin/schema.sql)로 각각 초기화합니다.
 - **기존 DB**는 실제 스키마와 적용 이력을 대조한 뒤 누락된 마이그레이션만 코드 배포 전에 적용합니다. 원격 적용 전 SQL과 롤백 파일을 검토하고, 백업 또는 Time Travel 복원 지점을 확보합니다. 공개 DB와 관리자 DB의 마이그레이션 번호는 독립적으로 관리합니다.
 - **이 프로젝트의 운영 DB**에는 공개 DB `0001`~`0005`, 관리자 DB `0001`~`0004` 적용이 완료되어 있습니다. 운영에서는 해당 파일을 다시 실행하지 않습니다. 적용·롤백 절차는 [관리자 계정](docs/admin-accounts.md), [활동 로그](docs/admin-activity-logs.md), [신고](docs/content-reports.md), [이용자 차단](docs/user-blocks.md) 문서를 참고합니다.
+- **신고 검토·사진 정리 업데이트**는 공개 DB의 `0006_moderator_review_only.sql`과 `0007_queue_detached_photos.sql`을 순서대로 적용한 뒤 Pages와 자동 정리 Worker를 배포합니다. `0006_moderator_review_only.sql`은 신고에 따른 자동 숨김을 중단하고 기존 상태를 보존합니다. `0007_queue_detached_photos.sql`은 교체·삭제된 사진을 재시도 가능한 큐에 기록합니다.
 
 ### 관리자 운영
 
@@ -92,7 +93,7 @@
 | --- | --- |
 | [익명 식별](docs/anonymous-identity.md) | 180일 HttpOnly 쿠키로 공개 글·댓글 작성자를 식별하고 신고·차단·비밀번호 입력 제한에 사용합니다. 관리자 인증은 별도입니다. |
 | [비밀번호 반복 입력 제한](docs/password-attempt-limits.md) | 같은 쿠키와 대상은 10분에 10회, 쿠키 전체는 분당 60회까지 허용합니다. 한도를 넘으면 재시도 가능 시점을 응답하며, 반복 시도에는 추가 Turnstile 인증을 요구할 수 있습니다. |
-| [게시물·댓글 신고](docs/content-reports.md) | 쿠키당 대상별 1회, 전체 시간당 20회까지 요청할 수 있습니다. 미검토 신고 3건이 누적되면 자동 숨김 처리하며, 관리자는 신고 반려·숨김 복구·영구 삭제를 할 수 있습니다. |
+| [게시물·댓글 신고](docs/content-reports.md) | 쿠키당 대상별 1회, 전체 시간당 20회까지 요청할 수 있습니다. 신고는 관리자 검토 목록에 쌓입니다. 관리자는 숨김·신고 반려·숨김 복구·영구 삭제를 할 수 있습니다. |
 | [이용자 차단](docs/user-blocks.md) | 작성 당시의 익명 쿠키를 기준으로 사유를 기록하고 기간제 또는 영구 차단을 적용합니다. 차단 안내에는 기간·해제 예정 시각·사유를 표시하며, 관리자는 **차단된 유저** 탭에서 조회·해제합니다. |
 
 ### 코드 구성

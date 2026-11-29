@@ -18,6 +18,7 @@ const TOKEN_FIXTURE = 'unit-test-placeholder-token-not-a-credential';
 const SESSION_FIXTURE = 'unit-test-placeholder-session-not-a-credential';
 const NOW = Date.parse('2026-10-25T07:00:00.000Z');
 const WEEK = 7 * 86400000;
+const SAMPLE_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGxkAAAAASUVORK5CYII=';
 const MISSING_ID = '00000000-0000-4000-8000-000000000000';
 Object.defineProperty(webcrypto.subtle, 'timingSafeEqual', {
   configurable: true, value: (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b))
@@ -76,7 +77,7 @@ async function fixture(t) {
   async function create(extra = {}) {
     const input = { type: 'lost', item: '[TEST]item', nickname: '[TEST]admin', location: '[TEST]location',
       eventDate: '2026-10-25', simpleDescription: '[TEST]description', detailedDescription: '[TEST]detail',
-      password: 'test-password', turnstileToken: 'test-only', photo: 'data:image/png;base64,AQID', ...extra };
+      password: 'test-password', turnstileToken: 'test-only', photo: `data:image/png;base64,${SAMPLE_PNG}`, ...extra };
     const result = await pub('/api/posts', 'POST', input);
     assert.equal(result.status, 201);
     const { posts } = await result.json();
@@ -168,7 +169,7 @@ test('hide/restore protects public post, its comments and uncached photo; admin 
   const image = await f.admin(`/api/admin/uploads/${filename}`);
   assert.equal(image.status, 200);
   assert.equal(image.headers.get('Expires'), null);
-  assert.equal((await image.arrayBuffer()).byteLength, 3);
+  assert.equal(Buffer.from(await image.arrayBuffer()).toString('base64'), SAMPLE_PNG);
   const detail = await f.admin(`/api/admin/posts/${post.id}`).then(r => r.json());
   noSecrets(detail);
   assert.equal(detail.post.hidden, true);
@@ -321,12 +322,12 @@ test('invalid IDs/query/filenames return 400, missing resources 404, cross-origi
   }
 });
 
-test('unreferenced photos retain old behavior and public cache policy remains unchanged', async t => {
+test('unreferenced photos are private and remain available for moderator review', async t => {
   const f = await fixture(t);
   await f.env.IMAGES.put('ABCDEF.PNG', new Uint8Array([1]), { httpMetadata: { contentType: 'image/png' } });
   const response = await f.photo('ABCDEF.PNG');
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
   assert.equal((await f.admin('/api/admin/uploads/ABCDEF.PNG')).status, 200);
 });
 
@@ -349,6 +350,7 @@ test('audit intent failure blocks visibility/deletion changes while R2 failures 
   noSecrets(await response.json());
   assert.equal(logs.length, 3);
   noSecrets(logs);
+  assert.equal(f.DB.sqlite.prepare('SELECT photo FROM photo_cleanup_queue').get().photo, post.photo);
   failedDelete.mock.restore();
   for (const key of f.objects.keys()) await originalDelete(key);
 });

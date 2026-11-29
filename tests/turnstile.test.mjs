@@ -27,7 +27,7 @@ for (const action of ['post_update', 'comment_create', 'comment_update']) {
       VALUES (?,?,?,?,?,?,?)`).run(commentId, postId, input.nickname, '[TEST] original', credentials.passwordSalt, credentials.passwordHash, '2026-10-26');
     const method = action === 'comment_create' ? 'POST' : 'PUT';
     const path = `/api/posts/${postId}` + (action === 'comment_create' ? '/comments' : action === 'comment_update' ? `/comments/${commentId}` : '');
-    const payload = action === 'post_update' ? { ...input, photo: 'data:image/png;base64,AQID' }
+    const payload = action === 'post_update' ? { ...input, photo: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGxkAAAAASUVORK5CYII=' }
       : { nickname: input.nickname, password: input.password, content: '[TEST] changed' };
     let validation = { success: true, action, hostname: HOST };
     let mode = 'json';

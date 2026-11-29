@@ -1,3 +1,32 @@
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const PHOTO_TYPES = {
+  'image/jpeg': { extension: 'jpg', matches: data => data.startsWith('\xff\xd8\xff') },
+  'image/png': { extension: 'png', matches: data => data.startsWith('\x89PNG\r\n\x1a\n') },
+  'image/gif': { extension: 'gif', matches: data => data.startsWith('GIF87a') || data.startsWith('GIF89a') },
+  'image/webp': { extension: 'webp', matches: data => data.startsWith('RIFF') && data.slice(8, 12) === 'WEBP'
+    && ['VP8 ', 'VP8L', 'VP8X'].includes(data.slice(12, 16)) }
+};
+
+export function decodePhotoData(dataUrl) {
+  const match = typeof dataUrl === 'string' && /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z\d+/=]+)$/.exec(dataUrl);
+  if (!match) throw Object.assign(new Error('JPG, PNG, WEBP, GIF 사진만 올릴 수 있어요.'), { status: 400 });
+  const [, mimeType, encoded] = match;
+  if (encoded.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) {
+    throw Object.assign(new Error('사진은 5MB 이하만 올릴 수 있어요.'), { status: 400 });
+  }
+  let data;
+  try { data = atob(encoded); }
+  catch { throw Object.assign(new Error('사진 파일을 읽을 수 없어요.'), { status: 400 }); }
+  if (data.length > MAX_IMAGE_BYTES) {
+    throw Object.assign(new Error('사진은 5MB 이하만 올릴 수 있어요.'), { status: 400 });
+  }
+  const format = PHOTO_TYPES[mimeType];
+  if (!format.matches(data)) {
+    throw Object.assign(new Error('사진의 실제 형식이 선택한 파일 형식과 달라요.'), { status: 400 });
+  }
+  return { bytes: Uint8Array.from(data, character => character.charCodeAt(0)), mimeType, extension: format.extension };
+}
+
 export function validatePost(body, { creating = false } = {}) {
   const type = body.type;
   const item = String(body.item || '').trim();
