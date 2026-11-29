@@ -3,7 +3,7 @@
 <p/>
 
 # <p align="center">중일분실물찾기<p/>
-<p align="center">중일고등학교 교내 분실물 및 습득물 찾기 게시판<p/>
+<p align="center">중일고등학교 교내 분실물 및 습득물 찾기 게시판<br>© 2026 mchany. All rights reserved.<p/>
 
 <p align="center"><img alt="Static Badge" src="https://img.shields.io/badge/jungil--losts.info-badge?style=for-the-badge&logo=cloudflare&logoColor=f38020&label=live%20page&color=f38020&link=https%3A%2F%2Fjungil-losts.info"><p/>
 
