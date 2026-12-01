@@ -1,5 +1,5 @@
-import { deletePhoto } from '../_shared/photos.js';
-import { validateComment, validateCommentCredentials, validatePost } from '../../server/validation.js';
+import { discardUnattachedPhoto, tryDeleteDetachedPhoto } from '../_shared/photos.js';
+import { decodePhotoData, validateComment, validateCommentCredentials, validatePost } from '../../server/validation.js';
 import { hashPassword, verifyPassword } from '../_shared/security.js';
 import { ensureResolvedCleanupSchema } from '../_shared/resolved-cleanup.js';
 import { submitReport } from '../_shared/reports.js';
@@ -8,8 +8,7 @@ import { d1PasswordAttemptStore } from '../_shared/password-attempts.js';
 import { ReportError } from '../../server/report-limits.js';
 import { requireAuthorToken, AuthorIdentityError } from '../_shared/user-blocks.js';
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const IMAGE_TYPES = new Map([['image/jpeg', 'jpg'], ['image/png', 'png'], ['image/webp', 'webp'], ['image/gif', 'gif']]);
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 function json(data, status = 200, headers = {}) {
   return Response.json(data, { status, headers: { ...headers, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
@@ -78,13 +77,32 @@ async function verifyTurnstile(request, token, secret, expectedAction = TURNSTIL
 
 async function readBody(request) {
   const declaredLength = Number(request.headers.get('content-length') || 0);
-  if (declaredLength > 8 * 1024 * 1024) throw fail('요청 용량이 너무 커요.', 413);
+  if (declaredLength > MAX_BODY_BYTES) throw fail('요청 용량이 너무 커요.', 413);
+  if (!request.body) return {};
+  const reader = request.body.getReader();
+  let bytes = new Uint8Array();
+  let byteLength = 0;
   try {
-    const text = await request.text();
-    if (text.length > 8 * 1024 * 1024) throw fail('요청 용량이 너무 커요.', 413);
-    return JSON.parse(text || '{}');
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const nextLength = byteLength + value.byteLength;
+      if (nextLength > MAX_BODY_BYTES) {
+        void reader.cancel().catch(() => {});
+        throw fail('요청 용량이 너무 커요.', 413);
+      }
+      if (nextLength > bytes.length) {
+        const expanded = new Uint8Array(Math.min(MAX_BODY_BYTES, Math.max(nextLength, bytes.length * 2, 1024)));
+        expanded.set(bytes.subarray(0, byteLength));
+        bytes = expanded;
+      }
+      bytes.set(value, byteLength);
+      byteLength = nextLength;
+    }
+    return JSON.parse(new TextDecoder().decode(bytes.subarray(0, byteLength)) || '{}');
   }
   catch (error) { if (error.status) throw error; throw fail('요청 내용을 읽을 수 없어요.'); }
+  finally { reader.releaseLock(); }
 }
 
 function toPublicPost(row) {
@@ -192,17 +210,8 @@ async function getPost(db, id) {
 
 async function storePhoto(bucket, dataUrl) {
   if (!dataUrl) return '';
-  const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z\d+/=]+)$/.exec(dataUrl);
-  if (!match) throw fail('JPG, PNG, WEBP, GIF 사진만 올릴 수 있어요.');
-  const [, mimeType, encoded] = match;
-  if (encoded.length > Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 4) throw fail('사진은 5MB 이하만 올릴 수 있어요.');
-  let binary;
-  try { binary = atob(encoded); }
-  catch { throw fail('사진 파일을 읽을 수 없어요.'); }
-  if (!binary.length || binary.length > MAX_IMAGE_BYTES) throw fail('사진은 5MB 이하만 올릴 수 있어요.');
-  const extension = IMAGE_TYPES.get(mimeType);
+  const { bytes, mimeType, extension } = decodePhotoData(dataUrl);
   const filename = `${crypto.randomUUID()}.${extension}`;
-  const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
   await bucket.put(filename, bytes, { httpMetadata: { contentType: mimeType } });
   return `/uploads/${filename}`;
 }
@@ -252,7 +261,7 @@ async function handle(request, env) {
         input.type === 'lost' ? input.eventDate : '', input.type === 'lost' ? input.eventTime : '',
         input.simpleDescription, input.detailedDescription, input.nickname, photo, passwordFields.passwordSalt, passwordFields.passwordHash, now, now, authorToken).run();
     } catch (error) {
-      await deletePhoto(env.IMAGES, photo);
+      await discardUnattachedPhoto(env.DB, env.IMAGES, photo);
       throw error;
     }
     return json({ posts: await listPosts(env.DB) }, 201);
@@ -340,30 +349,36 @@ async function handle(request, env) {
     if (!await verifyTurnstile(request, body.turnstileToken, env.TURNSTILE_SECRET_KEY, 'post_update')) {
       return json({ error: '자동 등록 확인에 실패했어요. 다시 인증해 주세요.' }, 403);
     }
-    let photo = post.photo || '';
-    if (input.photoData === '') photo = '';
-    else if (input.photoData !== post.photo) photo = await storePhoto(env.IMAGES, input.photoData);
+    const previousPhoto = post.photo || '';
+    const changePhoto = input.photoData !== previousPhoto;
+    const photo = changePhoto ? await storePhoto(env.IMAGES, input.photoData) : previousPhoto;
     const updatedAt = new Date().toISOString();
     try {
-      await env.DB.prepare(`
-        UPDATE posts SET type = ?, item = ?, location = ?, storage = ?, found_date = ?, found_time = ?, lost_date = ?, lost_time = ?, simple_description = ?, detailed_description = ?, nickname = ?, photo = ?, resolved = ?, updated_at = ? WHERE id = ?
+      const result = await env.DB.prepare(`
+        UPDATE posts SET type = ?, item = ?, location = ?, storage = ?, found_date = ?, found_time = ?,
+          lost_date = ?, lost_time = ?, simple_description = ?, detailed_description = ?, nickname = ?,
+          photo = CASE WHEN ? THEN ? ELSE photo END, updated_at = ?
+        WHERE id = ? AND hidden = 0 AND (? = 0 OR photo = ?)
       `).bind(input.type, input.item, input.location, input.storage,
         input.type === 'found' ? input.eventDate : '', input.type === 'found' ? input.eventTime : '',
         input.type === 'lost' ? input.eventDate : '', input.type === 'lost' ? input.eventTime : '',
-        input.simpleDescription, input.detailedDescription, input.nickname, photo, post.resolved ? 1 : 0, updatedAt, id).run();
+        input.simpleDescription, input.detailedDescription, input.nickname, Number(changePhoto), photo, updatedAt,
+        id, Number(changePhoto), previousPhoto).run();
+      if (!result.meta?.changes) throw fail('게시물이 변경되었어요. 다시 확인해 주세요.', 409);
     } catch (error) {
-      if (photo !== post.photo) await deletePhoto(env.IMAGES, photo);
+      if (changePhoto) await discardUnattachedPhoto(env.DB, env.IMAGES, photo);
       throw error;
     }
-    if (post.photo && post.photo !== photo) await deletePhoto(env.IMAGES, post.photo);
+    if (changePhoto) await tryDeleteDetachedPhoto(env.DB, env.IMAGES, previousPhoto);
     return json({ posts: await listPosts(env.DB) });
   }
 
   if (!action && method === 'DELETE') {
     const body = await readBody(request);
     if (!await checkPassword(request, env, body, post)) return json({ error: '비밀번호가 맞지 않아요.' }, 403);
-    await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(id).run();
-    await deletePhoto(env.IMAGES, post.photo);
+    const result = await env.DB.prepare('DELETE FROM posts WHERE id = ? AND hidden = 0').bind(id).run();
+    if (!result.meta?.changes) throw fail('게시물이 변경되었어요. 다시 확인해 주세요.', 409);
+    await tryDeleteDetachedPhoto(env.DB, env.IMAGES, post.photo);
     return json({ posts: await listPosts(env.DB) });
   }
 

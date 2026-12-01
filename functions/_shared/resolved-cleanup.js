@@ -1,6 +1,9 @@
+import { deleteDetachedPhoto, photoObjectKey } from './photos.js';
+
 const schemaPromises = new WeakMap();
-const MAX_POSTS_PER_RUN = 100;
-const MAX_IMAGES_PER_RUN = 100;
+// Include cold-start schema reads and leave room under D1's Free query limit.
+const MAX_POSTS_PER_RUN = 20;
+const MAX_IMAGES_PER_RUN = 8;
 
 function oneMonthBefore(date) {
   const cutoff = new Date(date);
@@ -24,6 +27,8 @@ export async function ensureResolvedCleanupSchema(db) {
       let columns = await readPostColumns(db);
       // Never clean up against a pre-migration schema without moderation state.
       if (!columns.has('hidden')) throw new Error('Resolved cleanup requires the hidden column.');
+      // A missing outbox is a migration error. Verify it before deleting records.
+      await db.prepare('SELECT photo FROM photo_cleanup_queue LIMIT 0').bind().all();
       if (!columns.has('resolved_at')) {
         try {
           await db.prepare('ALTER TABLE posts ADD COLUMN resolved_at TEXT').bind().run();
@@ -67,31 +72,20 @@ export async function cleanupExpiredResolvedPosts(db, images, now = new Date()) 
   let skippedInvalidPhoto = 0;
   for (const post of candidates.results || []) {
     const photo = post.photo || '';
-    let objectKey = '';
-    if (photo) {
-      const match = /^\/uploads\/([a-f\\d-]+\\.(?:jpg|png|webp|gif))$/i.exec(photo);
-      if (!match) {
-        skippedInvalidPhoto += 1;
-        continue;
-      }
-      objectKey = match[1];
+    const objectKey = photoObjectKey(photo);
+    if (photo && !objectKey) {
+      skippedInvalidPhoto += 1;
+      continue;
     }
 
     // Recheck within the atomic batch: a moderator may hide a selected post.
     const eligible = `id = ? AND resolved = 1 AND hidden = 0 AND resolved_at IS NOT NULL
       AND resolved_at <= ? AND COALESCE(photo, '') = ?`;
-    const statements = [];
-    if (objectKey) {
-      statements.push(db.prepare(`
-        INSERT OR IGNORE INTO post_image_cleanup_queue (post_id, object_key, created_at)
-        SELECT id, ?, ? FROM posts WHERE ${eligible}
-      `).bind(objectKey, now.toISOString(), post.id, cutoff, photo));
-    }
-    statements.push(db.prepare(`
+    const statements = [db.prepare(`
       DELETE FROM post_comments
       WHERE post_id = ? AND EXISTS (SELECT 1 FROM posts WHERE ${eligible})
-    `).bind(post.id, post.id, cutoff, photo));
-    statements.push(db.prepare(`DELETE FROM posts WHERE ${eligible}`).bind(post.id, cutoff, photo));
+    `).bind(post.id, post.id, cutoff, photo),
+    db.prepare(`DELETE FROM posts WHERE ${eligible}`).bind(post.id, cutoff, photo)];
 
     const result = await db.batch(statements);
     if (Number(result.at(-1)?.meta?.changes || 0) > 0) postsDeleted += 1;
@@ -100,20 +94,40 @@ export async function cleanupExpiredResolvedPosts(db, images, now = new Date()) 
   const queued = await db.prepare(`
     SELECT q.post_id, q.object_key FROM post_image_cleanup_queue AS q
     WHERE NOT EXISTS (SELECT 1 FROM posts AS p WHERE p.id = q.post_id)
+      AND NOT EXISTS (SELECT 1 FROM posts AS p WHERE p.photo = '/uploads/' || q.object_key)
     ORDER BY q.created_at ASC LIMIT ?
-  `).bind(MAX_IMAGES_PER_RUN).all();
+  `).bind(Math.floor(MAX_IMAGES_PER_RUN / 2)).all();
 
   let imagesDeleted = 0;
   let pendingImages = 0;
   for (const image of queued.results || []) {
     try {
-      await images.delete(image.object_key);
+      const photo = `/uploads/${image.object_key}`;
+      const valid = Boolean(photoObjectKey(photo));
+      if (valid && !await deleteDetachedPhoto(db, images, photo)) continue;
       await db.prepare(
         'DELETE FROM post_image_cleanup_queue WHERE post_id = ? AND object_key = ?'
       ).bind(image.post_id, image.object_key).run();
-      imagesDeleted += 1;
+      if (valid) imagesDeleted += 1;
+      else skippedInvalidPhoto += 1;
     } catch {
       // Keep the outbox row so the next scheduled run retries this idempotent delete.
+      pendingImages += 1;
+    }
+  }
+
+  const detached = await db.prepare(`
+    SELECT q.photo FROM photo_cleanup_queue AS q
+    WHERE NOT EXISTS (SELECT 1 FROM posts AS p WHERE p.photo = q.photo)
+    ORDER BY q.created_at ASC, q.photo ASC LIMIT ?
+  `).bind(MAX_IMAGES_PER_RUN - (queued.results?.length || 0)).all();
+  for (const { photo } of detached.results || []) {
+    try {
+      if (!photoObjectKey(photo)) {
+        await db.prepare('DELETE FROM photo_cleanup_queue WHERE photo = ?').bind(photo).run();
+        skippedInvalidPhoto += 1;
+      } else if (await deleteDetachedPhoto(db, images, photo)) imagesDeleted += 1;
+    } catch {
       pendingImages += 1;
     }
   }

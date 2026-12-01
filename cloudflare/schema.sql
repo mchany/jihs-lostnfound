@@ -56,6 +56,27 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 );
 
 CREATE INDEX IF NOT EXISTS posts_hidden_created_idx ON posts (hidden, created_at);
+CREATE INDEX IF NOT EXISTS posts_photo_idx ON posts (photo);
+
+CREATE TABLE photo_cleanup_queue (
+  photo TEXT PRIMARY KEY NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX photo_cleanup_queue_created_idx ON photo_cleanup_queue (created_at, photo);
+
+CREATE TRIGGER posts_queue_replaced_photo AFTER UPDATE OF photo ON posts
+WHEN OLD.photo GLOB '/uploads/*' AND OLD.photo <> NEW.photo
+BEGIN
+  INSERT OR IGNORE INTO photo_cleanup_queue (photo, created_at)
+  VALUES (OLD.photo, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+END;
+
+CREATE TRIGGER posts_queue_deleted_photo AFTER DELETE ON posts
+WHEN OLD.photo GLOB '/uploads/*'
+BEGIN
+  INSERT OR IGNORE INTO photo_cleanup_queue (photo, created_at)
+  VALUES (OLD.photo, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+END;
 
 CREATE TABLE content_reports (
   id TEXT PRIMARY KEY,
@@ -70,21 +91,14 @@ CREATE INDEX content_reports_comment_idx ON content_reports (comment_id);
 CREATE INDEX posts_report_queue_idx ON posts (created_at DESC, id DESC) WHERE report_count > 0;
 CREATE INDEX comments_report_queue_idx ON post_comments (created_at DESC, id DESC) WHERE report_count > 0;
 
--- One INSERT commits the report, count, and third-report hiding atomically.
+-- One INSERT commits the report and its review count atomically.
 CREATE TRIGGER content_reports_post_insert AFTER INSERT ON content_reports WHEN NEW.comment_id IS NULL
 BEGIN
-  UPDATE posts SET report_count = report_count + 1,
-    report_hidden = CASE WHEN report_count + 1 >= 3 AND hidden = 0 THEN 1 ELSE report_hidden END,
-    hidden_at = CASE WHEN report_count + 1 >= 3 AND hidden = 0 THEN NEW.created_at ELSE hidden_at END,
-    hidden = CASE WHEN report_count + 1 >= 3 THEN 1 ELSE hidden END
-  WHERE id = NEW.post_id;
+  UPDATE posts SET report_count = report_count + 1 WHERE id = NEW.post_id;
 END;
 CREATE TRIGGER content_reports_comment_insert AFTER INSERT ON content_reports WHEN NEW.comment_id IS NOT NULL
 BEGIN
-  UPDATE post_comments SET report_count = report_count + 1,
-    report_hidden = CASE WHEN report_count + 1 >= 3 AND hidden = 0 THEN 1 ELSE report_hidden END,
-    hidden_at = CASE WHEN report_count + 1 >= 3 AND hidden = 0 THEN NEW.created_at ELSE hidden_at END,
-    hidden = CASE WHEN report_count + 1 >= 3 THEN 1 ELSE hidden END
+  UPDATE post_comments SET report_count = report_count + 1
   WHERE id = NEW.comment_id AND post_id = NEW.post_id;
 END;
 -- Keep deduplication history after review; dismissed reporters cannot report again.

@@ -2,13 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { decodePhotoData } from './validation.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_DIR = path.join(ROOT, 'data');
 const UPLOAD_DIR = path.join(ROOT, 'uploads');
 const DB_FILE = path.join(DATA_DIR, 'posts.json');
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const MIME_EXTENSIONS = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' };
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -53,7 +52,6 @@ export function reportContent(postId, commentId, reporter) {
   if (reporters.includes(reporter)) throw error(409, '이미 신고한 게시글입니다.');
   target.reporters = [...reporters, reporter];
   target.reportCount = Number(target.reportCount || 0) + 1;
-  if (target.reportCount >= 3) { target.hidden = true; target.hiddenAt = new Date().toISOString(); target.reportHidden = true; }
   writeFile(posts);
 }
 export async function insertPost(post) { posts = [post, ...posts]; writeFile(posts); return posts; }
@@ -95,11 +93,8 @@ export async function removeComment(postId, commentId) {
 
 export async function savePhoto(dataUrl) {
   if (!dataUrl) return '';
-  const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z\d+/=]+)$/.exec(dataUrl);
-  if (!match) throw Object.assign(new Error('JPG, PNG, WEBP, GIF 사진만 올릴 수 있어요.'), { status: 400 });
-  const bytes = Buffer.from(match[2], 'base64');
-  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw Object.assign(new Error('사진은 5MB 이하만 올릴 수 있어요.'), { status: 400 });
-  const filename = `${crypto.randomUUID()}${MIME_EXTENSIONS[match[1]]}`;
+  const { bytes, extension } = decodePhotoData(dataUrl);
+  const filename = `${crypto.randomUUID()}.${extension}`;
   fs.writeFileSync(path.join(UPLOAD_DIR, filename), bytes, { flag: 'wx' });
   return `/uploads/${filename}`;
 }

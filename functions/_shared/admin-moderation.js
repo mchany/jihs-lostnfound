@@ -1,5 +1,5 @@
 import { AdminError, requireAdmin, checkAdminOrigin, adminJson, adminErrorResponse, recordAdminAction, updateAdminActionStatus } from './admin.js';
-import { PHOTO_FILENAME, deletePhoto } from './photos.js';
+import { PHOTO_FILENAME, tryDeleteDetachedPhoto } from './photos.js';
 import { authorBlockColumns, authorBlockResult, blockAuthor, primaryDatabase, listUserBlocks, unblockUser } from './user-blocks.js';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -238,13 +238,7 @@ async function deleteItem(db, adminDb, images, type, id, force, nowMs, actorId) 
     console.error(error);
   }
   // The content deletion and comment cascade complete before the R2 call.
-  if (type === 'post') {
-    try { await deletePhoto(images, row.photo); }
-    catch {
-      const error = new Error('Administrator image deletion failed after database deletion.');
-      console.error(error);
-    }
-  }
+  if (type === 'post') await tryDeleteDetachedPhoto(db, images, row.photo);
   return adminJson({ ok: true });
 }
 

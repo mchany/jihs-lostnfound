@@ -341,11 +341,12 @@ test('cookie migration retires active HMAC blocks and preserves original author 
   assert.equal(db.sqlite.prepare('PRAGMA foreign_key_check').all().length, 0);
 });
 
-test('fresh cookie schema matches upgraded runtime tables, indexes and triggers without an empty legacy archive', t => {
+test('fresh schema matches upgraded runtime tables, indexes and triggers without an empty legacy archive', t => {
   const fresh = memoryD1(true, false), upgraded = memoryD1(false, false);
   t.after(() => { fresh.sqlite.close(); upgraded.sqlite.close(); });
   upgraded.sqlite.exec(readFileSync(new URL('./fixtures/content-before-user-blocks.sql', import.meta.url), 'utf8'));
-  for (const name of ['0003_user_blocks.sql', '0004_cookie_user_blocks.sql', '0005_custom_block_periods.sql']) {
+  for (const name of ['0003_user_blocks.sql', '0004_cookie_user_blocks.sql', '0005_custom_block_periods.sql',
+    '0006_moderator_review_only.sql', '0007_queue_detached_photos.sql']) {
     upgraded.sqlite.exec(readFileSync(new URL('../cloudflare/migrations/' + name, import.meta.url), 'utf8'));
   }
   const runtimeSchema = db => db.sqlite.prepare(`SELECT type,name,tbl_name,sql FROM sqlite_master

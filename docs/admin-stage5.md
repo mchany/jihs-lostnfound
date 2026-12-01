@@ -32,6 +32,8 @@ npm registry의 `time` 메타데이터를 읽기 전용으로 확인했어요. 2
 
 ## 5-7 Preview
 
+아래는 당시 관리자 기능 배포 절차입니다. 현재 Preview 검증은 운영 D1·R2와 분리한 테스트 전용 바인딩, 별도의 익명 쿠키 시크릿, Cloudflare Access를 사용합니다. 별도 바인딩을 구성하기 전에는 Preview API 검증을 생략합니다.
+
 '푸시' 승인 뒤 `git push -u origin feat/admin-tool`만 실행해요. Preview는 Production DB/R2에 붙는다고 전제하고 **GET·HEAD만** 보내요. 로그인·글 작성·숨김·삭제 등 POST·PUT·DELETE는 보내지 않아요. 관리자 ADMIN_DB·시크릿은 Preview에 연결하지 않아요.
 
 실제 URL에서 민감 경로 접근 불가, 공개 API 200과 응답 계약, 관리자 정적 페이지·보안 헤더, `/api/admin/session` 503, 정적 Functions 제외를 확인해요. 빌드의 의존성 설치·번들 성공을 확인하고 실패하면 로그를 보고한 뒤 재시도 승인을 기다려요. PR 본문 초안만 작성하며 PR 생성과 머지는 사용자가 해요.
