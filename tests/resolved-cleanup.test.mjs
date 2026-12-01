@@ -81,14 +81,14 @@ test('hiding a selected post before the deletion batch preserves both the post a
 
 test('cleanup removes an expired public post and its generated image', async t => {
   const { DB, IMAGES, deleted } = fixture(t);
-  const key = '12345678-abcd-4000-8000-123456789abc.webp';
-  post(DB, 'expired-with-photo', { photo: `/uploads/${key}` });
+  const filename = `${crypto.randomUUID()}.webp`;
+  post(DB, 'expired-with-photo', { photo: `/uploads/${filename}` });
 
   const counts = await cleanupExpiredResolvedPosts(DB, IMAGES, NOW);
   assert.equal(counts.postsDeleted, 1);
   assert.equal(counts.imagesDeleted, 1);
   assert.equal(counts.skippedInvalidPhoto, 0);
-  assert.deepEqual(deleted, [key]);
+  assert.deepEqual(deleted, [filename]);
   assert.ok(!exists(DB, 'posts', 'expired-with-photo'));
 });
 
@@ -130,18 +130,18 @@ test('failed orphan image deletion remains queued for retry', async t => {
 
 test('replacing an image queues the detached file until successful cleanup', async t => {
   const { DB, IMAGES, deleted } = fixture(t);
-  const oldKey = '12345678-abcd-4000-8000-123456789abc.webp';
-  const newKey = '12345678-abcd-4000-8000-123456789def.webp';
-  post(DB, 'photo-change', { resolved: 0, photo: `/uploads/${oldKey}` });
-  DB.sqlite.prepare('UPDATE posts SET photo = ? WHERE id = ?').run(`/uploads/${newKey}`, 'photo-change');
+  const oldFilename = `${crypto.randomUUID()}.webp`;
+  const newFilename = `${crypto.randomUUID()}.webp`;
+  post(DB, 'photo-change', { resolved: 0, photo: `/uploads/${oldFilename}` });
+  DB.sqlite.prepare('UPDATE posts SET photo = ? WHERE id = ?').run(`/uploads/${newFilename}`, 'photo-change');
   const queue = () => DB.sqlite.prepare('SELECT photo FROM photo_cleanup_queue').all().map(row => row.photo);
-  assert.deepEqual(queue(), [`/uploads/${oldKey}`]);
+  assert.deepEqual(queue(), [`/uploads/${oldFilename}`]);
   const deletion = t.mock.method(IMAGES, 'delete', async () => { throw new Error('Fixture cleanup failure'); });
   assert.equal((await cleanupExpiredResolvedPosts(DB, IMAGES, NOW)).pendingImages, 1);
-  assert.deepEqual(queue(), [`/uploads/${oldKey}`]);
+  assert.deepEqual(queue(), [`/uploads/${oldFilename}`]);
   deletion.mock.restore();
   assert.equal((await cleanupExpiredResolvedPosts(DB, IMAGES, NOW)).imagesDeleted, 1);
-  assert.deepEqual(deleted, [oldKey]);
+  assert.deepEqual(deleted, [oldFilename]);
   assert.deepEqual(queue(), []);
   assert.ok(exists(DB, 'posts', 'photo-change'));
 });

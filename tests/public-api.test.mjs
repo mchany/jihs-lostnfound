@@ -58,9 +58,9 @@ test('public list, create, detail and exact TEST-row cleanup keep their response
 
   // Another request can replace the photo and resolve the post after this
   // text-only edit reads it. The save should preserve those committed changes.
-  const concurrentKey = 'abcdeabc-abcd-4000-8000-123456789abc.png';
-  const concurrentPhoto = `/uploads/${concurrentKey}`;
-  objects.set(concurrentKey, new Uint8Array([1]));
+  const concurrentFilename = `${crypto.randomUUID()}.png`;
+  const concurrentPhoto = `/uploads/${concurrentFilename}`;
+  objects.set(concurrentFilename, new Uint8Array([1]));
   const prepare = DB.prepare;
   let committedConcurrentEdit = false;
   const interleave = t.mock.method(DB, 'prepare', sql => {
