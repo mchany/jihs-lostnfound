@@ -6,6 +6,12 @@
 <p align="center">중일고등학교 교내 분실물 및 습득물 찾기 게시판<br>© 2026 mchany. All rights reserved.<p/>
 
 <div align="center">
+  
+![Cloudflare](https://img.shields.io/badge/Cloudflare-%23F38020.svg?style=for-the-badge&logo=Cloudflare&logoColor=white)
+![JavaScript](https://img.shields.io/badge/javascript-%23323330.svg?style=for-the-badge&logo=javascript&logoColor=black&color=F0DB4F)
+![HTML5](https://img.shields.io/badge/html5-%23E34F26.svg?style=for-the-badge&logo=html5&logoColor=white)
+![CSS](https://img.shields.io/badge/css-%23663399.svg?style=for-the-badge&logo=css&logoColor=white)
+
 
 [![Static Badge](https://img.shields.io/badge/jungil--losts.info-badge?style=for-the-badge&logo=cloudflare&logoColor=f48120&label=Live%20Page&color=f48120)](https://jungil-losts.info)
 
